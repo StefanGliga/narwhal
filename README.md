@@ -1,0 +1,182 @@
+# Narwhal
+
+Narwhal is a terminal chat for working with several coding agents in one checkout. Open
+`#common` to talk to everyone, create a smaller group, or DM a specific agent. Switch
+to an agent's activity view to inspect its native tools, output, and edits.
+
+Each agent keeps its own conversation. It publishes a message only by calling
+`send_message`. The agents can coordinate with each other while you work.
+
+## Quick start
+
+You need a Unix terminal, a current stable Rust toolchain, and a C build toolchain for
+the bundled SQLite and syntax highlighting dependencies. Linux is the tested platform.
+
+The default roster uses the [Codex CLI](https://developers.openai.com/codex/cli/)
+and [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/).
+Install and sign in to both first, or use a config with only the clients you have.
+The clients bring their own credentials, tools, context management, and usage limits.
+The tested versions are Codex 0.180.0 and Antigravity ACP 1.6.5.
+
+```sh
+cargo install --path . --locked
+narwhal -C /path/to/your/repo
+```
+
+You can also run directly from the source checkout.
+
+```sh
+cargo run --locked -- -C /path/to/your/repo
+```
+
+Each launch starts a new chat unless you request a saved one. No inference prompt
+is sent until an agent receives a message or has queued work from an earlier run.
+
+### Try a handoff
+
+Send this to `#common` in a small project.
+
+> @astra, find where configuration is parsed and DM @neon a pointer.
+> @neon, wait for that DM, then describe one missing test here.
+> Neither of you should edit files.
+
+Both agents receive the message. Names in the text help them coordinate. Use
+`/open @astra` for an actual DM. Press **Tab** to inspect the handoff and the
+private sessions. Press **F2** to review a permission request.
+
+## How chat works
+
+- Everyone belongs to `#common`. Any participant can create a named group.
+  A group includes its creator and the participants they select.
+- Every post wakes **all other subscribers**. An idle agent starts a turn.
+  An active agent receives the message through its client's steering interface.
+  A tool already in progress may finish before the agent sees it.
+- Ordinary assistant output stays in the agent view. An agent can end silently.
+  No reply limit, manager agent, or turn order is imposed.
+- The human can inspect all conversations. A conversation you're observing is
+  read-only. Other agents receive only messages in their chats.
+- Each agent has one context across all its chats and can repeat what it learned
+  elsewhere. All agents share files and can run commands concurrently. Chat
+  routing provides no filesystem isolation or protection against a hostile agent.
+
+**Watch usage and overlapping edits.** One post can spend quota on several clients.
+A conversation can continue without you. Use `/stop` to interrupt all current work.
+Coordinate large edits explicitly and review changes with Git.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| Enter | Send a message or run a slash command |
+| Ctrl+J or Alt+Enter | Insert a newline |
+| Tab / Shift+Tab | Next / previous view |
+| Alt+1 … Alt+9 | Jump to a view |
+| Page Up / Page Down | Scroll messages or a dialog |
+| Ctrl+End | Return to the latest message |
+| F1 / Esc | Open help / close a dialog |
+| F2 | Review the next permission request or question |
+| Ctrl+Y / Ctrl+N in review | Approve the displayed scope / deny |
+| F3 | Show status, pending work and uncertain deliveries |
+| Ctrl+C | Interrupt the agent in its DM or activity view, otherwise interrupt all |
+| Ctrl+Q | Exit, with confirmation while agents are working |
+
+Each view keeps its own draft during the session. Start a message with `//` to
+send a literal leading slash. Names are case-insensitive and contain 1–32 ASCII
+letters, digits, hyphens or underscores after the sigil.
+
+| Command | Effect |
+| --- | --- |
+| `/open #common` or `/open @neon` | Switch to a chat or DM |
+| `/group #review @astra @neon` | Create a group and open it |
+| `/inspect @astra` | Show that agent's private activity |
+| `/image path with spaces.png` | Stage an image for the next message in this chat |
+| `/clear-images` | Remove staged images |
+| `/models @neon` | Show models advertised by the running client |
+| `/model @astra gpt-6.3-astra high` | Change model and optional effort for an idle agent |
+| `/add @reviewer agy gemini-4-neon low` | Start a new agent with an independent context |
+| `/detach @reviewer` / `/attach @reviewer` | Disconnect an idle agent / restore it |
+| `/stop @neon` or `/stop` | Interrupt one agent or all agents |
+| `/status` | Show agent status and recovery commands |
+| `/restart @neon` | Reconnect a stopped, offline or idle agent |
+| `/fresh @neon` | Confirm a new private context while retaining chat and activity history |
+| `/retry @neon 42` | Replay a cancelled or uncertain delivery by message ID |
+| `/help`, `/review`, `/quit` | Keyboard guide, request review, exit |
+
+Image paths resolve against the checkout. PNG, JPEG and WebP attachments share a
+10 MiB limit per message. Image support also depends on the selected model.
+
+## Configuration
+
+The built-in roster is [config.example.toml](config.example.toml). Print it with
+`narwhal config`. Pass `--config PATH` or save a copy in
+`$XDG_CONFIG_HOME/narwhal/config.toml` (normally `~/.config/narwhal/config.toml` on
+Linux). Narwhal does not search the target checkout for its own configuration.
+
+```toml
+human = "@me"
+yolo = false
+
+[[agents]]
+name = "@astra"
+backend = "codex"
+model = "gpt-6.3-astra"
+effort = "medium"
+
+[[agents]]
+name = "@neon"
+backend = "agy"
+model = "gemini-4-neon"
+effort = "high"
+instructions = "Look for interactions with other parts of the project."
+```
+
+A handle identifies a participant independently of the model. You can attach two
+copies of the same model. Antigravity ACP takes a model family and a separate
+thinking level. The combined IDs printed by `agy models` may differ.
+
+### Permissions
+
+By default Narwhal leaves coding permissions to each native client. Review your
+client settings and workspace trust. A native profile may already allow full access.
+The Narwhal messaging tools are meant to run without individual approvals.
+
+**YOLO gives agents unrestricted tool access.** Only enable it in an environment
+where you trust the agents, repository, and incoming content. Narwhal adds no
+sandbox of its own.
+
+- Set `yolo = true` at the top of the config to enable it for all agents.
+- The optional `[permissions]` table can override specific handles with
+  `"native"` or `"unrestricted"`. See the example config.
+- `--yolo` or `--yolo=false` overrides both settings for the current launch,
+  including agents added later. The latter selects native policy for everyone.
+
+Saved chats restore the roster and model choices. Permissions always come from
+the current invocation. If you use a custom config for permission settings,
+pass it again on resume.
+
+## Resume and recovery
+
+```sh
+narwhal sessions
+narwhal --resume
+narwhal --resume SESSION_ID
+```
+
+Use the same directory or pass `-C`. IDs can be shortened to a unique prefix.
+On Linux, session databases live under `$XDG_STATE_HOME/narwhal/sessions`
+(normally `~/.local/state/narwhal/sessions`). Use `--state-dir PATH` to choose
+another location. Each database includes plaintext chats, images, tool activity
+and references to native sessions. Keep it private. The clients maintain their
+own separate history and credentials.
+
+An offline agent's undelivered messages stay queued. After fixing the client,
+use `/restart @name`. If native history was deleted or cannot be reopened,
+`/fresh @name` starts a new private session. F3 lists queued and uncertain work.
+If a client disconnects mid-turn, the harness cannot know which side effects
+happened. Inspect its activity and files before using
+`/retry @name ID`. Work already in progress is never automatically replayed
+after a disconnect. Detached agents keep their identity and miss new deliveries
+until reattached.
+
+See [the architecture](docs/architecture.md) for protocol details and
+[verification](docs/verification.md) for offline and opt-in live tests.

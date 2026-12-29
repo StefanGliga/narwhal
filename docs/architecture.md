@@ -1,0 +1,125 @@
+# Architecture
+
+One Narwhal process owns a conversation and one SQLite connection. Each attached
+agent gets a native subprocess, a private event stream, and an MCP endpoint.
+Agents run concurrently in the same working directory. No agent is the leader.
+
+```text
+    terminal input ─────┐
+                         ▼
+                  Session ─────── Store ───── session.sqlite3
+                    │  ▲
+              input │  │ events, including tool calls
+                    ▼  │
+              per-agent runtime
+                │          ▲
+      JSON-RPC  │          │  private Unix socket
+                ▼          │
+           native CLI ── stdio MCP relay
+```
+
+## Follow a message
+
+1. The composer parses user commands in [ui/commands.rs](../src/ui/commands.rs).
+   Native tools enter through [mcp.rs](../src/mcp.rs). Agent messages cannot
+   invoke local slash commands.
+2. [chat.rs](../src/chat.rs) resolves the destination and computes the recipients.
+   A DM has a canonical pair of handles for storage and a different addressee in
+   each direction. Agents can address only a single handle or a subscribed
+   channel. The operator's read access is independent of chat membership.
+3. [store.rs](../src/store.rs) commits the message, attachments and one delivery
+   per other attached agent in a single transaction. The SQLite message ID
+   determines order, even when timestamps are identical. A send receipt confirms
+   this commit. It makes no claim about when peers will finish.
+4. [session.rs](../src/session.rs) dispatches pending work to connected agents.
+   The first input of a fresh session includes the roster and
+   [harness instructions](../src/introduction.txt), followed by a JSON envelope
+   with sender, destination, message, time and ID. This is ordinary user input.
+   Further deliveries are new envelopes in the same conversation.
+5. The native adapter starts or steers a turn. Tool events, summaries supplied by
+   the client, and ordinary assistant text feed private activity. Only a new
+   `send_message` call creates another post.
+
+The sender already has the tool receipt. Echoing the post as another user input
+would cause an unnecessary wake-up. There are no other turn limits or filters.
+
+## Four MCP tools
+
+| Tool | Contract |
+| --- | --- |
+| `send_message(to, message)` | Publish to `#common`, a group, or one `@handle`. Returns a message ID. |
+| `create_chat(name, participants)` | Create a unique `#name` with the sender and at least one other attached participant. |
+| `list_chats()` | Return the caller, human, attached agents, common chat and accessible groups. |
+| `read_history(chat, before?, limit?)` | Return the latest page before an exclusive message ID, oldest first. Default 20, maximum 100. Includes image names. |
+
+The CLI launches the same executable in hidden `mcp-bridge` mode. The relay
+copies stdio to a socket inside a private temporary directory. The parent uses
+the event stream's handle as the sender. Tool input never chooses the speaker.
+Removing a stream also prevents late events from a retired runtime from being
+applied to its replacement.
+
+No remote listener or global MCP installation is needed. This is a single-user
+tool. Processes running as the same OS user with unrestricted shell access
+could access other session files or sockets. Treat all attached agents as trusted.
+
+## Native adapters
+
+The two clients share newline-delimited JSON-RPC framing and request review in
+[runtime/rpc.rs](../src/runtime/rpc.rs) and [runtime/request.rs](../src/runtime/request.rs).
+Their turn lifecycles differ.
+
+- [Codex](../src/runtime/codex.rs) starts `codex app-server --stdio` with a
+  process-specific MCP definition. Its [App Server protocol](https://developers.openai.com/codex/app-server/)
+  acknowledges `turn/start` separately from `turn/completed`. Many message
+  IDs can map to the same native turn. A steering request that explicitly
+  reports the absence of an active turn is safe to start as a new turn.
+  Other errors leave work uncertain.
+- [Antigravity](../src/runtime/agy.rs) starts `agy acp` and passes the MCP
+  server when creating or resuming the session. Each
+  [ACP prompt](https://antigravity.google/docs/ide/extensions/acp/) has its own
+  request ID. Further prompts steer an active turn. The event loop continues
+  handling tool calls and human decisions while responses are outstanding.
+
+The native clients manage authentication, tools, context compaction and
+private history. Narwhal stores their session identifiers. It cannot reconstruct
+a deleted native context from public chat alone. After confirmation, `/fresh`
+records the old native ID in activity, clears the binding and sends the introduction
+again with the new session’s first input.
+
+### Permission lifetime
+
+The global and per-handle settings are resolved from the current launch.
+A requested unrestricted run uses `--dangerously-skip-permissions` in
+Antigravity and turn-level `dangerFullAccess` with `never` approvals in Codex.
+
+Two observed Codex behaviors affect the implementation. Setting a sandbox on
+thread creation can record project trust in the user's config. A resumed thread
+can inherit its last turn's permission settings. Consequently the adapter applies
+YOLO only at turn start. When resuming, it obtains the current checkout policy
+from an ephemeral, prompt-free thread and unsubscribes from it. It supplies the
+policy on resume and checks the response before sending any work. Named permission
+profiles require Codex's experimental API capability. Account or organization
+policy can still restrict the native client.
+
+## Storage and recovery
+
+The [schema](../src/schema.sql) is per conversation. Session directories are
+private to the user. A file lock excludes a second owner of the same session.
+Each delivery goes through these states.
+
+| State | Meaning | Recovery |
+| --- | --- | --- |
+| pending | Committed, waiting for the runtime | Dispatch when connected |
+| running | Released to the runtime, outcome unknown | Mark uncertain after a crash |
+| done | Native turn completed | No automatic action |
+| cancelled | User or runtime interrupted it | Explicit retry only |
+| uncertain | Runtime failed or disappeared mid-turn | Inspect the checkout before retrying |
+
+SQLite and an external CLI cannot participate in one atomic transaction.
+A crash between dispatch and acknowledgement can leave a completed operation
+marked uncertain. Avoid replaying it automatically. Retry reuses the original
+message and stored attachments for just that recipient.
+
+Detaching preserves the participant, session identifier and group membership.
+It excludes the participant from new deliveries. Reattaching restores the same
+identity. The operator can always inspect stored DMs.

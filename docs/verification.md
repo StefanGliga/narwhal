@@ -1,0 +1,84 @@
+# Verifying Narwhal
+
+Run these checks in the source tree. The ordinary suite and the scripted terminal
+check do not call inference providers. Cargo may need network access for dependencies
+on first build.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked --release
+python3 tests/terminal/check.py target/release/narwhal
+```
+
+The terminal check needs Python 3 and tmux. It uses a temporary directory,
+a private tmux server, and a restricted executable search path containing a
+[scripted ACP client](../tests/terminal/agent.py). No real coding client is
+started. The test drives the executable from the keyboard, launches the
+actual MCP relay and checks the user-visible results.
+
+## What these checks exercise
+
+- [Conversation tests](../tests/conversations.rs) cover membership, sender
+  exclusion, DM ordering, image persistence, detach and reattach, session
+  locking, permission precedence, and recovery with unfinished work.
+- [MCP tests](../tests/mcp.rs) run an MCP client against the compiled stdio
+  bridge. A posted DM must appear in storage under the correct sender.
+  Forged senders and posts outside the caller's groups must fail.
+- [Terminal unit tests](../src/ui/tests.rs) exercise keyboard navigation,
+  isolated drafts, observation rights and scrollback using Ratatui's test backend.
+- [The tmux check](../tests/terminal/check.py) covers a private group handoff,
+  approvals, cancellation, resize and reopening. One peer writes a file and
+  exits before acknowledging a turn. The check inspects that file after restart
+  and after using the explicit retry command shown by the UI.
+
+## Live checks
+
+**These use the installed clients, credentials and model quota.** They create
+temporary Git checkouts. Native clients can still load your user instructions,
+extensions and permissions and may keep their own session records. Both native
+clients should be installed and signed in. Use a development environment where
+it is appropriate for the clients to edit temporary files and run commands.
+
+```sh
+cargo test --locked --test native -- --ignored --test-threads=1 --nocapture
+```
+
+To isolate one check, insert the test name before `--`. For example, the
+following opens and resumes empty sessions without sending an inference prompt.
+
+```sh
+cargo test --locked --test native reopening_unused_sessions -- --ignored
+```
+
+[The live suite](../tests/native.rs) selects low effort on the example models.
+It uses native permissions and fails visibly on an unexpected approval prompt.
+A client's own defaults may already grant broad access.
+
+| Scenario | Evidence |
+| --- | --- |
+| Unused session | Both clients reconnect after a prompt-free launch |
+| DM relay and resume | The user gets the code word from the second agent, common stays empty, then both agents recall it after reopening |
+| Agent-created group | The creator and invited peer exchange a request, the human remains outside the group and gets the requested DM |
+| Active steering | Follow-ups arrive while agents are working and each produces the requested second DM |
+| File and command | The stored bytes match the requested line, the command appears in activity, and the reply matches a fresh value from a file |
+| Vision | Both agents identify the correct left and right colors from a PNG attached to the message and absent from the checkout |
+
+A live assertion can fail because an agent chose a different action. Compare
+the stored messages, the private activity and the expected external effect.
+Do not automatically retry a failed coding task. The timeouts in the tests
+bound the test runner only. The interactive harness has no automatic reply limit.
+
+## Checking a new client version
+
+Use a disposable checkout. Inspect the installed protocols with
+`codex app-server generate-json-schema --experimental --out PATH` and
+`agy acp --help`. Check both an unused and a previously active conversation.
+
+When changing permission handling, use an isolated test profile with a known
+read-only default. With explicit approval to run unrestricted, launch once
+with `--yolo` and request a harmless file creation. Exit and resume **without**
+that flag. Verify the native policy in the agent view, deny a second write in
+F2, and check the filesystem. Also verify that the run did not persist project
+trust or an unrestricted profile in the test client's settings.
