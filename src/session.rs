@@ -167,7 +167,21 @@ impl Session {
     }
 
     pub fn restart(&mut self, name: &Handle) -> Result<()> {
+        let agent = self.agents.get(name).context("unknown agent")?;
+        if let Status::Online {
+            work: Work::Accepting(ids),
+            ..
+        } = &agent.status
+        {
+            ensure!(ids.is_empty(), "interrupt {name} first");
+        }
+        self.retire(name)?;
+        self.start(name)
+    }
+
+    pub fn fresh_context(&mut self, name: &Handle) -> Result<()> {
         self.check_idle(name)?;
+        self.store.fresh_context(name)?;
         self.retire(name)?;
         self.start(name)
     }

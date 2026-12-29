@@ -138,6 +138,8 @@ impl Default for Draft {
 enum Panel {
     Guide,
     Models(Handle),
+    Status,
+    Fresh(Handle),
     Review {
         who: Handle,
         id: RequestId,
@@ -269,32 +271,36 @@ impl Ui {
             return Ok(());
         }
         if let Some(panel) = &mut self.panel {
-            match key.code {
-                KeyCode::Esc | KeyCode::F(1) => self.panel = None,
-                KeyCode::PageUp => self.panel_scroll = self.panel_scroll.saturating_sub(5),
-                KeyCode::PageDown => self.panel_scroll = self.panel_scroll.saturating_add(5),
-                _ => {
-                    if let Panel::Review { input, .. } = panel {
-                        if ctrl && key.code == KeyCode::Char('y') {
-                            session.respond(Request::allow)?;
-                        } else if ctrl && key.code == KeyCode::Char('n') {
-                            session.respond(Request::deny)?;
-                        } else if key.code == KeyCode::Enter && key.modifiers.is_empty() {
-                            let text = input.lines().join("\n");
-                            session.respond(|request| request.answer(&text))?;
-                        } else {
-                            edit(input, key);
-                            return Ok(());
-                        }
-                        self.panel = None;
-                    }
+            match (panel, key.code) {
+                (_, KeyCode::Esc | KeyCode::F(1)) => self.panel = None,
+                (_, KeyCode::PageUp) => self.panel_scroll = self.panel_scroll.saturating_sub(5),
+                (_, KeyCode::PageDown) => self.panel_scroll = self.panel_scroll.saturating_add(5),
+                (Panel::Fresh(name), KeyCode::Char('y')) if ctrl => {
+                    session.fresh_context(name)?;
+                    self.panel = None;
                 }
+                (Panel::Review { .. }, KeyCode::Char('y')) if ctrl => {
+                    session.respond(Request::allow)?;
+                    self.panel = None;
+                }
+                (Panel::Review { .. }, KeyCode::Char('n')) if ctrl => {
+                    session.respond(Request::deny)?;
+                    self.panel = None;
+                }
+                (Panel::Review { input, .. }, KeyCode::Enter) if key.modifiers.is_empty() => {
+                    let text = input.lines().join("\n");
+                    session.respond(|request| request.answer(&text))?;
+                    self.panel = None;
+                }
+                (Panel::Review { input, .. }, _) => edit(input, key),
+                _ => {}
             }
             return Ok(());
         }
         match key.code {
             KeyCode::F(1) => self.overlay(Panel::Guide),
             KeyCode::F(2) => self.review(session)?,
+            KeyCode::F(3) => self.overlay(Panel::Status),
             KeyCode::Tab => self.switch(true),
             KeyCode::BackTab => self.switch(false),
             KeyCode::Char('n') if ctrl => self.switch(true),
@@ -390,6 +396,14 @@ impl Ui {
             Action::Detach(name) => session.detach(&name)?,
             Action::Attach(name) => session.attach(&name)?,
             Action::Restart(name) => session.restart(&name)?,
+            Action::Status => self.overlay(Panel::Status),
+            Action::Fresh(name) => {
+                ensure!(
+                    session.agents().contains_key(&name),
+                    "{name} is not attached"
+                );
+                self.overlay(Panel::Fresh(name));
+            }
             Action::Models(name) => {
                 ensure!(
                     session.agents().contains_key(&name),

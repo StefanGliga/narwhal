@@ -327,6 +327,24 @@ impl Store {
         )?)
     }
 
+    /// Keep the old ID for the operator without requiring a deleted or corrupt
+    /// provider session to reconnect before starting a new one.
+    pub fn fresh_context(&mut self, name: &Handle) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO activity(agent,label,body)
+             SELECT name,'Previous native session',native_id FROM agents
+             WHERE name=? AND native_id IS NOT NULL",
+            [name.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE agents SET native_id=NULL, introduced=0 WHERE name=?",
+            [name.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn post(
         &mut self,
         sender: &Handle,
@@ -427,6 +445,27 @@ impl Store {
         stmt.query_map([], |r| r.get::<_, String>(0))?
             .map(|s| s?.parse())
             .collect()
+    }
+
+    pub fn queued_ids(&self, name: &Handle) -> Result<Vec<MessageId>> {
+        Ok(self.db.prepare_cached(
+            "SELECT message FROM deliveries WHERE recipient=? AND state='pending' ORDER BY message"
+        )?.query_map([name.to_string()],|row|Ok(MessageId(row.get(0)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn preview(&self, id: MessageId) -> Result<String> {
+        let (chat, from, body): (String, String, String) = self.db.query_row(
+            "SELECT chat,sender,substr(body,1,110) FROM messages WHERE id=?",
+            [id.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let to = chat
+            .parse::<Chat>()?
+            .destination(&from.parse()?)
+            .context("sender outside DM")?;
+        let preview = body.lines().next().unwrap_or("[image]");
+        Ok(format!("#{}  {from} → {to}  {preview}", id.0))
     }
 
     pub fn pending(&self, name: &Handle) -> Result<Vec<Message>> {

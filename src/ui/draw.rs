@@ -74,6 +74,12 @@ impl Ui {
                     .collect::<Vec<_>>()
                     .join("  ·  ")
             ))
+        } else if session
+            .agents()
+            .values()
+            .any(|a| matches!(a.status, Status::Offline(_)) || !a.uncertain.is_empty())
+        {
+            Some(" F3  Review offline agents and interrupted work".into())
         } else if self.timeline.scrolled() {
             Some(" Scrolled up  ·  Ctrl+End to follow new messages".into())
         } else {
@@ -112,7 +118,7 @@ impl Ui {
         frame.render_widget(&draft.area, inner);
         self.footer(frame, bottom);
         if self.panel.is_some() {
-            self.dialog(frame, middle, session);
+            self.dialog(frame, middle, session)?;
         }
         Ok(())
     }
@@ -329,16 +335,24 @@ fn view_title(frame: &mut Frame, area: Rect, view: &View, session: &Session) {
             if !view.writable(session) {
                 spans.push("   OBSERVING".fg(WARN).bold());
             }
-            for member in directory
-                .participants()
-                .filter(|m| directory.subscribed(m, chat))
-            {
-                let color = if *member == directory.human {
-                    QUIET
-                } else {
-                    peer_color(&member.to_string())
-                };
-                spans.push(format!("  {member}").fg(color));
+            match chat {
+                Chat::Direct(_) if view.writable(session) => {
+                    spans.push("   Direct message".fg(QUIET))
+                }
+                Chat::Direct(_) => {}
+                Chat::Channel(_) => {
+                    for member in directory
+                        .participants()
+                        .filter(|m| directory.subscribed(m, chat))
+                    {
+                        let color = if *member == directory.human {
+                            QUIET
+                        } else {
+                            peer_color(&member.to_string())
+                        };
+                        spans.push(format!("  {member}").fg(color));
+                    }
+                }
             }
         }
     }
@@ -351,13 +365,15 @@ fn view_title(frame: &mut Frame, area: Rect, view: &View, session: &Session) {
 }
 
 impl Ui {
-    fn dialog(&mut self, frame: &mut Frame, bounds: Rect, session: &Session) {
-        let Some(panel) = &self.panel else { return };
+    fn dialog(&mut self, frame: &mut Frame, bounds: Rect, session: &Session) -> Result<()> {
+        let Some(panel) = &self.panel else {
+            return Ok(());
+        };
         let mut editor = None;
         let (title, body, hint) = match panel {
             Panel::Guide => {
                 let mut lines = vec![
-                    Line::from("Tab / Shift+Tab switch     Alt+1…9 jump     F2 review requests")
+                    Line::from("Tab / Shift+Tab switch     Alt+1…9 jump     F2 review   F3 status")
                         .fg(ACCENT),
                     Line::from(
                         "Enter send     Ctrl+J newline     PgUp / PgDn scroll     Ctrl+End follow",
@@ -398,7 +414,7 @@ impl Ui {
             }
             Panel::Review { who, input, .. } => {
                 let Some((_, request)) = session.requests().front() else {
-                    return;
+                    return Ok(());
                 };
                 if !request.is_permission() {
                     editor = Some(input.as_ref());
@@ -409,6 +425,18 @@ impl Ui {
                     request.hint().into(),
                 )
             }
+            Panel::Status => (
+                "Session status".into(),
+                session_status(session)?,
+                "Inspect the checkout before retrying any work".into(),
+            ),
+            Panel::Fresh(name) => (
+                format!("Start a fresh context for {name}?"),
+                Text::raw(
+                    "This agent will stop using its current native conversation. Chat and activity history stay available. Previously queued inputs will be delivered to the new session.",
+                ),
+                "Ctrl+Y start fresh   ·   Esc to stay".into(),
+            ),
             Panel::Quit => (
                 "Agents are still working".into(),
                 Text::raw(
@@ -450,5 +478,42 @@ impl Ui {
             frame.render_widget(input, answer);
         }
         frame.render_widget(Line::from(hint).fg(WARN), guide);
+        Ok(())
     }
+}
+
+fn session_status(session: &Session) -> Result<Text<'static>> {
+    let store = session.store();
+    let mut body = Text::raw(plain(&store.workspace.to_string_lossy()));
+    body.push_line(store.id.simple().to_string().fg(QUIET));
+    for (name, agent) in session.agents() {
+        let (_, state, color) = status(name, agent, session);
+        let profile = &store.directory().agents[name];
+        body.push_line("");
+        body.push_line(Line::from(vec![
+            format!("{name}  ").fg(ACCENT).bold(),
+            state.fg(color),
+            format!(
+                "  ·  {} {}",
+                profile.model,
+                profile.effort.as_deref().unwrap_or_default()
+            )
+            .fg(QUIET),
+        ]));
+        if agent.permissions == Permissions::Unrestricted {
+            body.push_line("YOLO enabled".fg(WARN));
+        }
+        if let Status::Offline(reason) = &agent.status {
+            body.extend(Text::raw(plain(reason)).fg(ERROR));
+            body.push_line(format!("/restart {name} to reconnect").fg(ACCENT));
+        }
+        for id in store.queued_ids(name)? {
+            body.push_line(format!("Queued  {}", plain(&store.preview(id)?)));
+        }
+        for id in &agent.uncertain {
+            body.push_line(format!("Uncertain  {}", plain(&store.preview(*id)?)).fg(WARN));
+            body.push_line(format!("/retry {name} {}", id.0).fg(ACCENT));
+        }
+    }
+    Ok(body)
 }

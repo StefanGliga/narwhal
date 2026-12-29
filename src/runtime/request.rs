@@ -223,10 +223,10 @@ impl Request {
     }
 
     pub fn answer(&self, text: &str) -> Result<()> {
-        ensure!(!text.trim().is_empty(), "empty answer");
         let value = match &self.form {
-            Form::Permission(_) => bail!("use Ctrl+Y to allow once or Ctrl+N to deny"),
+            Form::Permission(_) => bail!("{}", self.hint()),
             Form::Questions(ids) => {
+                ensure!(!text.trim().is_empty(), "empty answer");
                 let lines = if ids.len() == 1 {
                     vec![text]
                 } else {
