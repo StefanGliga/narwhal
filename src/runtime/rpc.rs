@@ -93,13 +93,13 @@ impl Peer {
 
     pub async fn send(&mut self, method: &str, params: Value) -> Result<u64> {
         self.seq += 1;
-        self.write(json!({"jsonrpc":"2.0","id":self.seq,"method":method,"params":params}))
+        self.write(json!({"jsonrpc": "2.0", "id": self.seq, "method": method, "params": params}))
             .await?;
         Ok(self.seq)
     }
 
     pub async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
-        self.write(json!({"jsonrpc":"2.0","method":method,"params":params}))
+        self.write(json!({"jsonrpc": "2.0", "method": method, "params": params}))
             .await
     }
 
@@ -128,8 +128,8 @@ impl Peer {
         loop {
             let line = tokio::select! {
                 line = self.lines.next_line() => line?.context("native agent closed its output")?,
-                Some(Answer{id,result}) = self.replies.recv() => {
-                    self.write(json!({"jsonrpc":"2.0","id":id,"result":result})).await?;
+                Some(Answer { id, result }) = self.replies.recv() => {
+                    self.write(json!({"jsonrpc": "2.0", "id": id, "result": result})).await?;
                     continue;
                 }
                 Some(input) = self.commands.recv(), if commands => return Ok(Step::Input(input)),
@@ -152,7 +152,11 @@ impl Peer {
                         self.emit(Event::Warning(format!(
                             "Unable to handle {method}: {error}"
                         )));
-                        self.write(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":error.to_string()}})).await?;
+                        self.write(json!({
+                            "jsonrpc": "2.0", "id": id,
+                            "error": {"code": -32601, "message": error.to_string()}
+                        }))
+                        .await?;
                     }
                 },
                 Frame::Method {
@@ -182,5 +186,5 @@ pub fn string(value: &Value, path: &str) -> Result<String> {
 }
 
 pub fn client_info() -> Value {
-    json!({"name":"narwhal","title":"Narwhal","version":env!("CARGO_PKG_VERSION")})
+    json!({"name": "narwhal", "title": "Narwhal", "version": env!("CARGO_PKG_VERSION")})
 }

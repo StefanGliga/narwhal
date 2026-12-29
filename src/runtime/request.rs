@@ -128,11 +128,11 @@ impl Request {
                         .iter()
                         .find(|o| o["kind"] == kind)
                         .and_then(|o| o["optionId"].as_str())
-                        .map(|id| json!({"outcome":{"outcome":"selected","optionId":id}}))
+                        .map(|id| json!({"outcome": {"outcome": "selected", "optionId": id}}))
                 };
                 let allow = select("allow_once").context("no one-time approval option")?;
                 let deny = select("reject_once")
-                    .unwrap_or_else(|| json!({"outcome":{"outcome":"cancelled"}}));
+                    .unwrap_or_else(|| json!({"outcome": {"outcome": "cancelled"}}));
                 details = describe(
                     &p["toolCall"],
                     &[
@@ -166,8 +166,8 @@ impl Request {
                 };
                 (
                     "Run command",
-                    Form::Permission(json!({"decision":"accept"})),
-                    json!({"decision":deny}),
+                    Form::Permission(json!({"decision": "accept"})),
+                    json!({"decision": deny}),
                 )
             }
             "item/fileChange/requestApproval" => {
@@ -186,8 +186,8 @@ impl Request {
                 )?;
                 (
                     "Apply file changes",
-                    Form::Permission(json!({"decision":"accept"})),
-                    json!({"decision":"decline"}),
+                    Form::Permission(json!({"decision": "accept"})),
+                    json!({"decision": "decline"}),
                 )
             }
             "item/permissions/requestApproval" => {
@@ -202,8 +202,8 @@ impl Request {
                 )?;
                 (
                     "Grant permissions for this turn",
-                    Form::Permission(json!({"permissions":p["permissions"],"scope":"turn"})),
-                    json!({"permissions":{},"scope":"turn"}),
+                    Form::Permission(json!({"permissions": p["permissions"], "scope": "turn"})),
+                    json!({"permissions": {}, "scope": "turn"}),
                 )
             }
             "item/tool/requestUserInput" => {
@@ -220,7 +220,7 @@ impl Request {
                 (
                     "Agent question",
                     Form::Questions(ids),
-                    json!({"answers":{}}),
+                    json!({"answers": {}}),
                 )
             }
             "mcpServer/elicitation/request" => {
@@ -231,9 +231,9 @@ impl Request {
                 {
                     Form::Elicitation
                 } else {
-                    Form::Permission(json!({"action":"accept","content":{}}))
+                    Form::Permission(json!({"action": "accept", "content": {}}))
                 };
-                ("MCP request", kind, json!({"action":"decline"}))
+                ("MCP request", kind, json!({"action": "decline"}))
             }
             _ => bail!("unsupported request {method}"),
         };
@@ -286,13 +286,13 @@ impl Request {
                 ensure!(lines.len() == ids.len(), "expected {} answers", ids.len());
                 let mut answers = json!({});
                 for (id, line) in ids.iter().zip(lines) {
-                    answers[id] = json!({"answers":[line]});
+                    answers[id] = json!({"answers": [line]});
                 }
-                json!({"answers":answers})
+                json!({"answers": answers})
             }
             Form::Elicitation => {
                 let content: serde_json::Map<String, Value> = serde_json::from_str(text)?;
-                json!({"action":"accept","content":content})
+                json!({"action": "accept", "content": content})
             }
         };
         self.finish(value)
@@ -317,9 +317,9 @@ mod tests {
         let mut edits = Edits::default();
         for (id, file) in [("one", "a.txt"), ("two", "b.txt")] {
             edits.observe("item/started",&json!({
-                "threadId":"thread","turnId":"turn","item":{
-                    "type":"fileChange","id":id,
-                    "changes":[{"path":file,"kind":{"type":"add"},"diff":format!("content of {file}")}]
+                "threadId": "thread", "turnId": "turn", "item": {
+                    "type": "fileChange", "id": id,
+                    "changes": [{"path": file, "kind": {"type": "add"}, "diff": format!("content of {file}")}]
                 }
             }));
         }
@@ -327,7 +327,7 @@ mod tests {
         let request = Request::parse(
             RequestId::Number(3),
             "item/fileChange/requestApproval",
-            json!({"threadId":"thread","turnId":"turn","itemId":"one"}),
+            json!({"threadId": "thread", "turnId": "turn", "itemId": "one"}),
             &edits,
             tx,
         )?;

@@ -32,7 +32,7 @@ pub(super) async fn run(
         .call(
             "initialize",
             json!({
-                "protocolVersion":1, "clientCapabilities":{}, "clientInfo":rpc::client_info()
+                "protocolVersion": 1, "clientCapabilities": {}, "clientInfo": rpc::client_info()
             }),
         )
         .await?;
@@ -42,8 +42,11 @@ pub(super) async fn run(
         hello["protocolVersion"]
     );
     let mut params = json!({
-        "cwd":cwd,
-        "mcpServers":[{"name":"narwhal","command":executable,"args":["mcp-bridge",socket],"env":[]}],
+        "cwd": cwd,
+        "mcpServers": [{
+            "name": "narwhal", "command": executable,
+            "args": ["mcp-bridge", socket], "env": []
+        }],
     });
     let method = if let Some(id) = &native {
         params["sessionId"] = json!(id);
@@ -67,7 +70,7 @@ pub(super) async fn run(
                 .call(
                     "session/set_config_option",
                     json!({
-                        "sessionId":session,"configId":key,"value":value
+                        "sessionId": session, "configId": key, "value": value
                     }),
                 )
                 .await?;
@@ -93,12 +96,13 @@ pub(super) async fn run(
     loop {
         match peer.next().await? {
             Step::Input(Input::Deliver(delivery)) => {
-                let params = json!({"sessionId":session,"prompt":delivery.content(Backend::Agy)});
+                let params =
+                    json!({"sessionId": session, "prompt": delivery.content(Backend::Agy)});
                 let id = peer.send("session/prompt", params).await?;
                 prompts.insert(id, delivery.id);
             }
             Step::Input(Input::Interrupt) => {
-                peer.notify("session/cancel", json!({"sessionId":session}))
+                peer.notify("session/cancel", json!({"sessionId": session}))
                     .await?;
             }
             Step::Notice(method, p) if method == "session/update" && p["sessionId"] == session => {

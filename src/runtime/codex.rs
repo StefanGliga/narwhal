@@ -37,12 +37,12 @@ pub(super) async fn run(
 ) -> Result<()> {
     peer.call(
         "initialize",
-        json!({"clientInfo":rpc::client_info(),"capabilities":{"experimentalApi":true}}),
+        json!({"clientInfo": rpc::client_info(), "capabilities": {"experimentalApi": true}}),
     )
     .await?;
     peer.notify("initialized", json!({})).await?;
     let models = models(peer).await?;
-    let params = json!({"cwd":cwd, "model":agent.model});
+    let params = json!({"cwd": cwd, "model": agent.model});
     let response = match native {
         None => peer.call("thread/start", params).await?,
         Some(id) => resume(peer, params, id).await?,
@@ -82,7 +82,7 @@ pub(super) async fn run(
             }
             Step::Input(Input::Interrupt) => {
                 if let Some(id) = turns.active.take() {
-                    let params = json!({"threadId":thread,"turnId":id});
+                    let params = json!({"threadId": thread, "turnId": id});
                     if let Err(e) = peer.call("turn/interrupt", params).await {
                         peer.emit(Event::Warning(format!("{e:#}")));
                     }
@@ -162,7 +162,7 @@ async fn resume(peer: &mut Peer, mut params: Value, id: String) -> Result<Value>
     probe["ephemeral"] = json!(true);
     let fresh = peer.call("thread/start", probe).await?;
     let temporary = string(&fresh, "/thread/id")?;
-    peer.call("thread/unsubscribe", json!({"threadId":temporary}))
+    peer.call("thread/unsubscribe", json!({"threadId": temporary}))
         .await?;
     let policy: Policy = serde_json::from_value(fresh).context("reading Codex's current policy")?;
     params["threadId"] = json!(id);
@@ -193,7 +193,7 @@ async fn models(peer: &mut Peer) -> Result<Vec<String>> {
     let mut models = vec![];
     let mut cursor = Value::Null;
     loop {
-        let page = peer.call("model/list", json!({"cursor":cursor})).await?;
+        let page = peer.call("model/list", json!({"cursor": cursor})).await?;
         for model in page["data"]
             .as_array()
             .context("missing Codex model list")?
@@ -230,7 +230,7 @@ impl Turns {
         permissions: Permissions,
         delivery: Delivery,
     ) -> Result<()> {
-        let mut params = json!({"threadId":thread,"input":delivery.content(Backend::Codex)});
+        let mut params = json!({"threadId": thread, "input": delivery.content(Backend::Codex)});
         if let Some(id) = &self.active {
             params["expectedTurnId"] = json!(id);
             match peer.call("turn/steer", params.clone()).await {
@@ -257,7 +257,7 @@ impl Turns {
         // Thread-level sandbox overrides also persist project trust in Codex's
         // global config. Turn-level settings scope this choice to the work.
         if permissions == Permissions::Unrestricted {
-            params["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
+            params["sandboxPolicy"] = json!({"type": "dangerFullAccess"});
             params["approvalPolicy"] = json!("never");
         }
         if let Some(effort) = &agent.effort {

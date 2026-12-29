@@ -116,18 +116,18 @@ impl Action {
                 let groups = directory.groups.iter()
                     .filter(|(_, members)| members.contains(from))
                     .map(|(channel, members)| json!({
-                        "chat":channel,
-                        "members":members.iter().filter(|m| directory.attached(m)).collect::<Vec<_>>()
+                        "chat": channel,
+                        "members": members.iter().filter(|m| directory.attached(m)).collect::<Vec<_>>()
                     })).collect::<Vec<_>>();
                 let agents = directory
                     .agents
                     .values()
-                    .map(|a| json!({"name":a.name, "model":a.model}))
+                    .map(|a| json!({"name": a.name, "model": a.model}))
                     .collect::<Vec<_>>();
                 Ok((
                     json!({
-                        "you":from, "human":directory.human, "agents":agents,
-                        "common":"#common", "groups":groups,
+                        "you": from, "human": directory.human, "agents": agents,
+                        "common": "#common", "groups": groups,
                     }),
                     None,
                 ))

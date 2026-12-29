@@ -50,14 +50,14 @@ pub struct Delivery {
 
 impl Delivery {
     fn content(&self, backend: Backend) -> Vec<Value> {
-        let mut items = vec![json!({"type":"text","text":self.text})];
+        let mut items = vec![json!({"type": "text", "text": self.text})];
         for image in &self.images {
             let data = STANDARD.encode(&image.data);
             items.push(match backend {
                 Backend::Codex => {
-                    json!({"type":"image","url":format!("data:{};base64,{data}",image.mime)})
+                    json!({"type": "image", "url": format!("data:{};base64,{data}", image.mime)})
                 }
-                Backend::Agy => json!({"type":"image","mimeType":image.mime,"data":data}),
+                Backend::Agy => json!({"type": "image", "mimeType": image.mime, "data": data}),
             });
         }
         items
