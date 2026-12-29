@@ -1,3 +1,7 @@
+mod catalog;
+
+pub use catalog::{Catalog, Summary};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -6,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use uuid::Uuid;
 
 use crate::{
@@ -20,14 +24,6 @@ pub struct Store {
     pub id: Uuid,
     pub workspace: PathBuf,
     _lease: File,
-}
-
-#[derive(Debug)]
-pub struct Summary {
-    pub id: Uuid,
-    pub started: i64,
-    pub last_message: i64,
-    pub subject: String,
 }
 
 #[derive(Clone, Debug)]
@@ -108,68 +104,6 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Self::load(db, id, workspace, lock)
-    }
-
-    pub fn list(root: &Path, workspace: &Path) -> Result<Vec<Summary>> {
-        let mut sessions = Vec::new();
-        if !root.try_exists()? {
-            return Ok(sessions);
-        }
-        for item in fs::read_dir(root)? {
-            let entry = item?;
-            let Ok(id) = Uuid::parse_str(&entry.file_name().to_string_lossy()) else {
-                continue;
-            };
-            let path = entry.path().join("session.sqlite3");
-            if !path.is_file() {
-                continue;
-            }
-            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let mut stmt = db
-                .prepare(
-                    "SELECT created,
-                        coalesce((SELECT sent_at FROM messages ORDER BY id DESC LIMIT 1),created),
-                        coalesce((SELECT substr(body,1,90) FROM messages ORDER BY id LIMIT 1),'')
-                 FROM session WHERE workspace = ?",
-                )
-                .with_context(|| format!("reading {}", path.display()))?;
-            if let Some(summary) = stmt
-                .query_map(
-                    [workspace.to_str().context("workspace must be UTF-8")?],
-                    |row| {
-                        Ok(Summary {
-                            id,
-                            started: row.get(0)?,
-                            last_message: row.get(1)?,
-                            subject: row.get(2)?,
-                        })
-                    },
-                )?
-                .next()
-            {
-                sessions.push(summary?);
-            }
-        }
-        sessions.sort_by_key(|s| std::cmp::Reverse((s.last_message, s.id)));
-        Ok(sessions)
-    }
-
-    pub fn resume(root: &Path, workspace: &Path, prefix: &str) -> Result<Self> {
-        let sessions = Self::list(root, workspace)?;
-        let id = if prefix == "latest" {
-            sessions.first().context("no saved sessions here")?.id
-        } else {
-            let mut matches = sessions
-                .iter()
-                .filter(|s| s.id.simple().to_string().starts_with(prefix));
-            let id = matches.next().context("no matching session here")?.id;
-            ensure!(matches.next().is_none(), "ambiguous session ID");
-            id
-        };
-        let dir = session_dir(root, id);
-        let lock = lease(&dir)?;
-        let db = connect(&dir)?;
         Self::load(db, id, workspace, lock)
     }
 

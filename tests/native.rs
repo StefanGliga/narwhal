@@ -7,7 +7,7 @@ use impartial_narwhal::{
     chat::{Chat, Handle},
     config::Config,
     session::{Session, Status, Update},
-    store::Store,
+    store::{Catalog, Store},
 };
 use tokio::time::timeout;
 
@@ -128,11 +128,10 @@ async fn native_dm_relay() -> Result<()> {
     .await;
     finish(session, result).await?;
 
-    let mut session = open(Store::resume(
-        &root.path().join("state"),
-        &root.path().join("workspace"),
-        "latest",
-    )?)?;
+    let mut session = open(
+        Catalog::read(&root.path().join("state"), &root.path().join("workspace"))?
+            .resume("latest")?,
+    )?;
     let result = async {
         let instruction = concat!(
             "Second transport check, for both agents. Each of you should now send one DM to @user ",
@@ -262,11 +261,10 @@ async fn reopening_unused_sessions() -> Result<()> {
     let mut session = start(root.path())?;
     let result = settle(&mut session).await;
     finish(session, result).await?;
-    let mut session = open(Store::resume(
-        &root.path().join("state"),
-        &root.path().join("workspace"),
-        "latest",
-    )?)?;
+    let mut session = open(
+        Catalog::read(&root.path().join("state"), &root.path().join("workspace"))?
+            .resume("latest")?,
+    )?;
     let result = settle(&mut session).await;
     finish(session, result).await
 }

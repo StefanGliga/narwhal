@@ -4,7 +4,7 @@ use anyhow::Result;
 use impartial_narwhal::{
     chat::{Chat, Handle, Outcome},
     config::Config,
-    store::{Image, Store},
+    store::{Catalog, Image, Store},
 };
 
 fn setup() -> Result<(tempfile::TempDir, Store)> {
@@ -65,7 +65,7 @@ fn a_dm_is_one_ordered_history_from_either_side_even_after_resume() -> Result<()
     let second = store.post(&n, &dm, "seen", &[])?.id;
     let id = store.id;
     drop(store);
-    let store = Store::resume(dir.path(), dir.path(), "latest")?;
+    let store = Catalog::read(dir.path(), dir.path())?.resume("latest")?;
     assert_eq!(store.id, id);
     let from_neon = store.directory().address(&n, "@astra")?;
     let recent = store.history(&from_neon, None, 1)?;
@@ -96,10 +96,14 @@ fn restarting_recovers_unsent_work_and_requires_consent_to_repeat_uncertain_work
     let queued = store
         .post(&handle("@user"), &Chat::common(), "wait", &[])?
         .id;
-    assert!(Store::resume(dir.path(), dir.path(), "latest").is_err());
+    assert!(
+        Catalog::read(dir.path(), dir.path())?
+            .resume("latest")
+            .is_err()
+    );
     drop(store);
 
-    let store = Store::resume(dir.path(), dir.path(), "latest")?;
+    let store = Catalog::read(dir.path(), dir.path())?.resume("latest")?;
     assert_eq!(store.native(&a)?.id.as_deref(), Some("thread-1"));
     assert!(store.native(&a)?.introduced);
     assert_eq!(store.uncertain(&a)?, [active]);
@@ -125,7 +129,7 @@ fn detached_agents_keep_their_identity_without_getting_new_work() -> Result<()> 
     store.post(&n, &Chat::common(), "before", &[])?;
     drop(store);
 
-    let mut store = Store::resume(dir.path(), dir.path(), "latest")?;
+    let mut store = Catalog::read(dir.path(), dir.path())?.resume("latest")?;
     store.attach(&a)?;
     assert_eq!(store.native(&a)?.id.as_deref(), Some("thread-2"));
     let after = store.post(&n, &Chat::common(), "after", &[])?.id;
@@ -150,5 +154,25 @@ fn permission_overrides_are_scoped_to_the_current_invocation() -> Result<()> {
     assert_eq!(configured.for_agent(&handle("@new")), Unrestricted);
     assert_eq!(config.policy(Some(true)).for_agent(&n), Unrestricted);
     assert_eq!(config.policy(Some(false)).for_agent(&a), Native);
+    Ok(())
+}
+
+#[test]
+fn unreadable_sessions_do_not_hide_other_conversations() -> Result<()> {
+    let (dir, mut store) = setup()?;
+    let id = store.id;
+    store.post(&handle("@user"), &Chat::common(), "preserved", &[])?;
+    drop(store);
+    let damaged = dir.path().join(uuid::Uuid::nil().simple().to_string());
+    std::fs::create_dir(&damaged)?;
+    std::fs::write(damaged.join("session.sqlite3"), b"incomplete")?;
+    let list = Catalog::read(dir.path(), dir.path())?;
+    assert_eq!(list.errors.len(), 1);
+    assert_eq!(list.sessions.len(), 1);
+    let resumed = list.resume(&id.simple().to_string())?;
+    assert_eq!(
+        resumed.history(&Chat::common(), None, 1)?[0].message,
+        "preserved"
+    );
     Ok(())
 }

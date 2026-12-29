@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use impartial_narwhal::{config::Config, mcp, session::Session, store::Store};
+use impartial_narwhal::{config::Config, mcp, session::Session, store::Catalog, store::Store};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -65,8 +65,18 @@ fn main() -> Result<()> {
             .context("no state directory, pass --state-dir")?
             .join("narwhal/sessions"),
     };
+    let catalog = || -> Result<_> {
+        let catalog = Catalog::read(&root, &cwd)?;
+        for error in &catalog.errors {
+            eprintln!(
+                "Skipping unreadable session. {}",
+                ui::plain(&format!("{error:#}"))
+            );
+        }
+        Ok(catalog)
+    };
     if matches!(cli.command, Some(Command::Sessions)) {
-        let sessions = Store::list(&root, &cwd)?;
+        let sessions = catalog()?.sessions;
         if sessions.is_empty() {
             println!("No saved sessions in {}", cwd.display());
         }
@@ -93,7 +103,7 @@ fn main() -> Result<()> {
     let config = Config::load(cli.config.as_deref())?;
     let policy = config.policy(cli.yolo);
     let store = match &cli.resume {
-        Some(prefix) => Store::resume(&root, &cwd, prefix)?,
+        Some(prefix) => catalog()?.resume(prefix)?,
         None => Store::create(&root, &cwd, config)?,
     };
     let id = store.id.simple();
