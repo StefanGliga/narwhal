@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use impartial_narwhal::{
@@ -127,7 +127,12 @@ pub fn image(workspace: &Path, path: &str, staged: &[Image]) -> Result<Image> {
     let path = workspace.join(path);
     let used: usize = staged.iter().map(|i| i.data.len()).sum();
     let mut data = Vec::new();
-    let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+    // Opening a named pipe must not block the event loop before the file type check.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
     ensure!(file.metadata()?.is_file(), "expected a regular image file");
     let available = MAX_BYTES.saturating_sub(u64::try_from(used)?);
     file.take(available + 1).read_to_end(&mut data)?;
@@ -135,25 +140,14 @@ pub fn image(workspace: &Path, path: &str, staged: &[Image]) -> Result<Image> {
         u64::try_from(data.len())? <= available,
         "images exceed 10 MiB per message"
     );
-    let mime = match data.as_slice() {
-        [0x89, b'P', b'N', b'G', 13, 10, 26, 10, ..] => "image/png",
-        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] => "image/webp",
-        _ => bail!("expected a PNG, JPEG or WebP image"),
+    let mime = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        "image/webp"
+    } else {
+        bail!("expected a PNG, JPEG or WebP image")
     };
     let name = path
         .file_name()

@@ -33,11 +33,14 @@ const RULE: Color = Color::Indexed(239);
 const WARN: Color = Color::Indexed(215);
 const ERROR: Color = Color::Indexed(203);
 
-pub fn plain(text: &str) -> String {
+fn without_controls(text: &str) -> String {
     text.chars()
         .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
-        .collect::<String>()
-        .replace('\t', "    ")
+        .collect()
+}
+
+pub fn plain(text: &str) -> String {
+    without_controls(text).replace('\t', "    ")
 }
 
 pub fn timestamp(seconds: i64, format: &str) -> String {
@@ -341,7 +344,9 @@ impl Ui {
             Some(_) => return,
             None => &mut self.drafts.entry(self.current.clone()).or_default().area,
         };
-        area.insert_str(plain(&text.replace("\r\n", "\n").replace('\r', "\n")));
+        area.insert_str(without_controls(
+            &text.replace("\r\n", "\n").replace('\r', "\n"),
+        ));
     }
 
     fn submit(&mut self, session: &mut Session) -> Result<()> {
@@ -463,25 +468,27 @@ pub async fn run(session: &mut Session) -> Result<()> {
     let mut dirty = true;
     while !ui.exit {
         tokio::select! {
-            _=term.recv()=>break,
-            _=hangup.recv()=>break,
-            event=input.next()=> match event.transpose()? {
+            _ = term.recv() => break,
+            _ = hangup.recv() => break,
+            event = input.next() => match event.transpose()? {
                 Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                    if let Err(error) = ui.key(session,key) {ui.info=Some(format!("{error:#}"));}
+                    if let Err(error) = ui.key(session, key) {
+                        ui.info = Some(format!("{error:#}"));
+                    }
                 }
-                Some(Event::Paste(text))=>ui.paste(&text),
-                None=>break,
-                _=>{}
+                Some(Event::Paste(text)) => ui.paste(&text),
+                None => break,
+                _ => {}
             },
-            update=session.next_update()=>match update? {
-                Update::Streaming(name) if ui.current!=View::Agent(name.clone())=>continue,
-                change=>ui.update(session,change)?,
+            update = session.next_update() => match update? {
+                Update::Streaming(name) if !matches!(&ui.current, View::Agent(active) if active == &name) => continue,
+                change => ui.update(session, change)?,
             },
-            _=redraw.tick(), if dirty => {
-                let mut result=Ok(());
-                terminal.draw(|frame| result=ui.draw(frame,session))?;
+            _ = redraw.tick(), if dirty => {
+                let mut result = Ok(());
+                terminal.draw(|frame| result = ui.draw(frame, session))?;
                 result?;
-                dirty=false;
+                dirty = false;
                 continue;
             }
         }

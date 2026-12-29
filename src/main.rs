@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use impartial_narwhal::{config::Config, mcp, session::Session, store::Catalog, store::Store};
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(name = "narwhal", version, about)]
 struct Cli {
     /// Work in this checkout.
     #[arg(short = 'C', long, default_value = ".", global = true)]

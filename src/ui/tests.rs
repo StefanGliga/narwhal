@@ -50,7 +50,7 @@ fn a_draft_and_its_attachment_follow_the_chat_across_navigation() -> Result<()> 
     std::fs::write(root.path().join("test image.png"), &png)?;
     ui.paste("/image test image.png");
     press(&mut ui, &mut session, KeyCode::Enter)?;
-    ui.paste("first line\r\nsecond line");
+    ui.paste("first line\r\n\tsecond line");
     press(&mut ui, &mut session, KeyCode::Tab)?;
     ui.paste("group only");
     press(&mut ui, &mut session, KeyCode::Enter)?;
@@ -58,7 +58,7 @@ fn a_draft_and_its_attachment_follow_the_chat_across_navigation() -> Result<()> 
     press(&mut ui, &mut session, KeyCode::Enter)?;
     let common = session.store().history(&Chat::common(), None, 10)?;
     assert_eq!(common.len(), 1);
-    assert_eq!(common[0].message, "first line\nsecond line");
+    assert_eq!(common[0].message, "first line\n\tsecond line");
     assert_eq!(session.store().images(common[0].id)?[0].data, png);
     let group = session.store().history(&"#group".parse()?, None, 10)?;
     assert_eq!(group[0].message, "group only");
