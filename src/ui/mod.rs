@@ -1,6 +1,7 @@
 mod commands;
 mod draw;
 mod scrollbar;
+mod startup;
 mod timeline;
 
 use std::{collections::BTreeMap, io, time::Duration};
@@ -22,7 +23,7 @@ use impartial_narwhal::{
 use jiff::{Timestamp, tz::TimeZone};
 use ratatui::style::{Color, Style};
 use ratatui_textarea::{TextArea, WrapMode};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio_stream::StreamExt;
 
 use commands::Action;
@@ -31,6 +32,7 @@ use timeline::Timeline;
 const ACCENT: Color = Color::Indexed(80);
 const QUIET: Color = Color::Indexed(245);
 const RULE: Color = Color::Indexed(239);
+const SELECTED: Color = Color::Indexed(24);
 const WARN: Color = Color::Indexed(215);
 const ERROR: Color = Color::Indexed(203);
 
@@ -525,52 +527,82 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub async fn run(session: &mut Session, expand_tool_results: bool) -> Result<()> {
-    let mut ui = Ui::new(session, expand_tool_results)?;
-    let mut terminal = ratatui::try_init()?;
-    let _guard = TerminalGuard;
-    execute!(io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
-    let mut input = EventStream::new();
-    let mut term = signal(SignalKind::terminate())?;
-    let mut hangup = signal(SignalKind::hangup())?;
-    let mut redraw = tokio::time::interval(Duration::from_millis(33));
-    redraw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut dirty = true;
-    while !ui.exit {
-        tokio::select! {
-            _ = term.recv() => break,
-            _ = hangup.recv() => break,
-            event = input.next() => match event.transpose()? {
-                Some(Event::Key(key)) if key.kind != KeyEventKind::Release => {
-                    if let Err(error) = ui.key(session, key) {
-                        ui.info = Some(format!("{error:#}"));
-                    }
-                }
-                Some(Event::Paste(text)) => ui.paste(&text),
-                Some(Event::Mouse(mouse)) => match mouse.kind {
-                    MouseEventKind::ScrollUp => ui.scroll(Direction::Up, Step::Wheel),
-                    MouseEventKind::ScrollDown => ui.scroll(Direction::Down, Step::Wheel),
-                    _ if ui.panel.is_none() && ui.timeline.mouse(mouse) => {}
-                    _ => continue,
-                },
-                None => break,
-                _ => {}
-            },
-            update = session.next_update() => match update? {
-                Update::Streaming(name) if !matches!(&ui.current, View::Agent(active) if active == &name) => continue,
-                change => ui.update(session, change)?,
-            },
-            _ = redraw.tick(), if dirty => {
-                let mut result = Ok(());
-                terminal.draw(|frame| result = ui.draw(frame, session))?;
-                result?;
-                dirty = false;
-                continue;
+pub struct Terminal {
+    screen: ratatui::DefaultTerminal,
+    input: EventStream,
+    term: Signal,
+    hangup: Signal,
+    _guard: TerminalGuard,
+}
+
+impl Terminal {
+    pub fn new() -> Result<Self> {
+        let screen = ratatui::try_init()?;
+        let guard = TerminalGuard;
+        execute!(io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
+        Ok(Self {
+            screen,
+            input: EventStream::new(),
+            term: signal(SignalKind::terminate())?,
+            hangup: signal(SignalKind::hangup())?,
+            _guard: guard,
+        })
+    }
+
+    async fn event(&mut self) -> Result<Option<Event>> {
+        loop {
+            let event = tokio::select! {
+                _ = self.term.recv() => return Ok(None),
+                _ = self.hangup.recv() => return Ok(None),
+                event = self.input.next() => event.transpose()?,
+            };
+            match event {
+                Some(Event::Key(k)) if k.kind == KeyEventKind::Release => continue,
+                Some(Event::Mouse(m)) if m.kind == MouseEventKind::Moved => continue,
+                other => return Ok(other),
             }
         }
-        dirty = true;
     }
-    Ok(())
+
+    pub async fn run(&mut self, session: &mut Session, expand_tool_results: bool) -> Result<()> {
+        let mut ui = Ui::new(session, expand_tool_results)?;
+        let mut redraw = tokio::time::interval(Duration::from_millis(33));
+        redraw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut dirty = true;
+        while !ui.exit {
+            tokio::select! {
+                event = self.event() => match event? {
+                    Some(Event::Key(key)) => {
+                        if let Err(error) = ui.key(session, key) {
+                            ui.info = Some(format!("{error:#}"));
+                        }
+                    }
+                    Some(Event::Paste(text)) => ui.paste(&text),
+                    Some(Event::Mouse(mouse)) => match mouse.kind {
+                        MouseEventKind::ScrollUp => ui.scroll(Direction::Up, Step::Wheel),
+                        MouseEventKind::ScrollDown => ui.scroll(Direction::Down, Step::Wheel),
+                        _ if ui.panel.is_none() && ui.timeline.mouse(mouse) => {}
+                        _ => continue,
+                    },
+                    None => break,
+                    _ => {}
+                },
+                update = session.next_update() => match update? {
+                    Update::Streaming(name) if !matches!(&ui.current, View::Agent(active) if active == &name) => continue,
+                    change => ui.update(session, change)?,
+                },
+                _ = redraw.tick(), if dirty => {
+                    let mut result = Ok(());
+                    self.screen.draw(|frame| result = ui.draw(frame, session))?;
+                    result?;
+                    dirty = false;
+                    continue;
+                }
+            }
+            dirty = true;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -17,11 +17,9 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    ACCENT, ERROR, Focus, Panel, QUIET, RULE, Ui, View, WARN, commands::COMMANDS, plain,
+    ACCENT, ERROR, Focus, Panel, QUIET, RULE, SELECTED, Ui, View, WARN, commands::COMMANDS, plain,
     timeline::peer_color,
 };
-
-const SELECTED: Color = Color::Indexed(24);
 
 impl Ui {
     pub(super) fn draw(&mut self, frame: &mut Frame, session: &Session) -> Result<()> {

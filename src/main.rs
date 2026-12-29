@@ -23,9 +23,12 @@ struct Cli {
     /// Read permissions and the initial roster from a TOML file.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Resume the most recent session in this checkout or select one by ID prefix.
-    #[arg(short, long, num_args = 0..=1, default_missing_value = "latest")]
-    resume: Option<String>,
+    /// Choose a saved session in this checkout, or resume an ID or unique prefix.
+    #[arg(short, long, value_name = "ID", conflicts_with = "resume_last")]
+    resume: Option<Option<String>>,
+    /// Continue the most recent session in this checkout without a picker.
+    #[arg(short = 'c', long, visible_alias = "continue")]
+    resume_last: bool,
     /// Parent directory for private session databases.
     #[arg(long, global = true)]
     state_dir: Option<PathBuf>,
@@ -41,6 +44,12 @@ enum Command {
     Config,
     #[command(hide = true)]
     McpBridge { socket: PathBuf },
+}
+
+enum Start<'a> {
+    New,
+    Pick(Catalog<'a>),
+    Resume(Store),
 }
 
 fn main() -> Result<()> {
@@ -103,26 +112,42 @@ fn main() -> Result<()> {
     let config = Config::load(cli.config.as_deref())?;
     let policy = config.policy(cli.yolo);
     let expand_tool_results = config.expand_tool_results;
-    let store = match &cli.resume {
-        Some(prefix) => catalog()?.resume(prefix)?,
-        None => Store::create(&root, &cwd, config)?,
+    let start = match &cli.resume {
+        Some(Some(prefix)) => Start::Resume(catalog()?.resume(prefix)?),
+        Some(None) => Start::Pick(catalog()?),
+        None if cli.resume_last => Start::Resume(catalog()?.resume_last()?),
+        None => Start::New,
     };
-    let id = store.id.simple();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    let mut saved = None;
     let result = rt.block_on(async {
+        let mut terminal = ui::Terminal::new()?;
+        let store = match start {
+            Start::New => Store::create(&root, &cwd, config)?,
+            Start::Pick(catalog) => {
+                let Some(store) = terminal.pick(&cwd, &catalog).await? else {
+                    return Ok(());
+                };
+                store
+            }
+            Start::Resume(store) => store,
+        };
+        saved = Some(store.id.simple());
         let mut session = Session::open(store, std::env::current_exe()?, policy)?;
-        let outcome = ui::run(&mut session, expand_tool_results).await;
+        let outcome = terminal.run(&mut session, expand_tool_results).await;
         let closed = session.shutdown().await;
         outcome.and(closed)
     });
-    let hint = std::env::args_os()
-        .next()
-        .and_then(|bin| cli.resume_command(&bin, id.to_string()));
-    match hint {
-        Some(command) => eprintln!("Resume here with {command}"),
-        None => eprintln!("Saved session {id}"),
+    if let Some(id) = saved {
+        let hint = std::env::args_os()
+            .next()
+            .and_then(|bin| cli.resume_command(&bin, id.to_string()));
+        match hint {
+            Some(command) => eprintln!("Resume here with {command}"),
+            None => eprintln!("Saved session {id}"),
+        }
     }
     result
 }
@@ -174,7 +199,7 @@ mod tests {
             assert_eq!(resumed.cwd, initial.cwd);
             assert_eq!(resumed.state_dir, initial.state_dir);
             assert_eq!(resumed.config, initial.config);
-            assert_eq!(resumed.resume.as_deref(), Some("123abc"));
+            assert_eq!(resumed.resume, Some(Some("123abc".into())));
             assert_eq!(
                 resumed.yolo,
                 if flag == "--yolo" { None } else { Some(false) }

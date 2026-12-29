@@ -11,6 +11,7 @@ pub struct Summary {
     pub id: Uuid,
     pub last_message: i64,
     pub subject: String,
+    pub agents: String,
 }
 
 pub struct Catalog<'a> {
@@ -53,23 +54,26 @@ impl<'a> Catalog<'a> {
         Ok(catalog)
     }
 
-    pub fn resume(self, prefix: &str) -> Result<Store> {
-        let id = if prefix == "latest" {
-            self.sessions.first().context("no saved sessions here")?.id
-        } else {
-            ensure!(!prefix.is_empty(), "missing session ID");
-            let mut matches = self
-                .sessions
-                .iter()
-                .filter(|s| s.id.simple().to_string().starts_with(prefix));
-            let id = matches.next().context("no matching session here")?.id;
-            ensure!(matches.next().is_none(), "ambiguous session ID");
-            id
-        };
-        let dir = session_dir(self.root, id);
+    pub fn resume_last(&self) -> Result<Store> {
+        self.open(self.sessions.first().context("no saved sessions here")?)
+    }
+
+    pub fn resume(&self, prefix: &str) -> Result<Store> {
+        ensure!(!prefix.is_empty(), "missing session ID");
+        let mut matches = self
+            .sessions
+            .iter()
+            .filter(|s| s.id.simple().to_string().starts_with(prefix));
+        let session = matches.next().context("no matching session here")?;
+        ensure!(matches.next().is_none(), "ambiguous session ID");
+        self.open(session)
+    }
+
+    pub fn open(&self, session: &Summary) -> Result<Store> {
+        let dir = session_dir(self.root, session.id);
         let lock = lease(&dir)?;
         let db = connect(&dir)?;
-        Store::load(db, id, self.workspace, lock)
+        Store::load(db, session.id, self.workspace, lock)
     }
 }
 
@@ -78,7 +82,8 @@ fn summary(path: &Path, cwd: &str, id: Uuid) -> Result<Option<Summary>> {
     Ok(db
         .query_row(
             "SELECT coalesce((SELECT sent_at FROM messages ORDER BY id DESC LIMIT 1),created),
-                coalesce((SELECT substr(body,1,90) FROM messages ORDER BY id LIMIT 1),'')
+                coalesce((SELECT substr(body,1,90) FROM messages ORDER BY id LIMIT 1),''),
+                coalesce((SELECT group_concat(name, '  ' ORDER BY name) FROM agents WHERE attached),'')
          FROM session WHERE workspace=?",
             [cwd],
             |row| {
@@ -86,6 +91,7 @@ fn summary(path: &Path, cwd: &str, id: Uuid) -> Result<Option<Summary>> {
                     id,
                     last_message: row.get(0)?,
                     subject: row.get(1)?,
+                    agents: row.get(2)?,
                 })
             },
         )

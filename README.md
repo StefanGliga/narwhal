@@ -181,9 +181,17 @@ pass it again on resume.
 narwhal sessions
 narwhal --resume
 narwhal --resume SESSION_ID
+narwhal -c
 ```
 
-Use the same directory or pass `-C`. IDs can be shortened to a unique prefix.
+Use the same directory or pass `-C`. `sessions` prints the list without opening
+the UI. `--resume` (or `-r`) opens a picker, newest activity first. Type to filter
+by the first message, agent handle or ID, choose a row with ↑ / ↓ or a click,
+then press Enter. Ctrl+U clears the filter and Esc cancels.
+
+`--resume SESSION_ID` accepts a unique ID prefix. `--resume-last`, `--continue`
+and `-c` all open the most recent session directly.
+
 On Linux, session databases live under `$XDG_STATE_HOME/narwhal/sessions`
 (normally `~/.local/state/narwhal/sessions`). Use `--state-dir PATH` to choose
 another location. Each database includes plaintext chats, images, tool activity

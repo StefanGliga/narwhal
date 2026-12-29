@@ -65,7 +65,7 @@ fn a_dm_is_one_ordered_history_from_either_side_even_after_resume() -> Result<()
     let second = store.post(&n, &dm, "seen", &[])?.id;
     let id = store.id;
     drop(store);
-    let store = Catalog::read(dir.path(), dir.path())?.resume("latest")?;
+    let store = Catalog::read(dir.path(), dir.path())?.resume_last()?;
     assert_eq!(store.id, id);
     let from_neon = store.directory().address(&n, "@astra")?;
     let recent = store.history(&from_neon, None, 1)?;
@@ -98,12 +98,12 @@ fn restarting_recovers_unsent_work_and_requires_consent_to_repeat_uncertain_work
         .id;
     assert!(
         Catalog::read(dir.path(), dir.path())?
-            .resume("latest")
+            .resume_last()
             .is_err()
     );
     drop(store);
 
-    let store = Catalog::read(dir.path(), dir.path())?.resume("latest")?;
+    let store = Catalog::read(dir.path(), dir.path())?.resume_last()?;
     assert_eq!(store.native(&a)?.id.as_deref(), Some("thread-1"));
     assert!(store.native(&a)?.introduced);
     assert_eq!(store.uncertain(&a)?, [active]);
@@ -129,7 +129,7 @@ fn detached_agents_keep_their_identity_without_getting_new_work() -> Result<()> 
     store.post(&n, &Chat::common(), "before", &[])?;
     drop(store);
 
-    let mut store = Catalog::read(dir.path(), dir.path())?.resume("latest")?;
+    let mut store = Catalog::read(dir.path(), dir.path())?.resume_last()?;
     store.attach(&a)?;
     assert_eq!(store.native(&a)?.id.as_deref(), Some("thread-2"));
     let after = store.post(&n, &Chat::common(), "after", &[])?.id;

@@ -129,8 +129,7 @@ async fn native_dm_relay() -> Result<()> {
     finish(session, result).await?;
 
     let mut session = open(
-        Catalog::read(&root.path().join("state"), &root.path().join("workspace"))?
-            .resume("latest")?,
+        Catalog::read(&root.path().join("state"), &root.path().join("workspace"))?.resume_last()?,
     )?;
     let result = async {
         let instruction = concat!(
@@ -262,8 +261,7 @@ async fn reopening_unused_sessions() -> Result<()> {
     let result = settle(&mut session).await;
     finish(session, result).await?;
     let mut session = open(
-        Catalog::read(&root.path().join("state"), &root.path().join("workspace"))?
-            .resume("latest")?,
+        Catalog::read(&root.path().join("state"), &root.path().join("workspace"))?.resume_last()?,
     )?;
     let result = settle(&mut session).await;
     finish(session, result).await

@@ -79,7 +79,7 @@ model = "test"
         tmux("send-keys", "-l", f"\x1b[<0;{x};{y}M\x1b[<32;{x - 4};{target_row}M")
         tmux("send-keys", "-l", f"\x1b[<0;{x - 4};{target_row}m")
 
-    def launch(*flags):
+    def open_window(*flags):
         # Only the test client and its Python interpreter are on the agent PATH.
         tmux(
             "new-window",
@@ -96,7 +96,6 @@ model = "test"
             str(root / "state"),
             *flags,
         )
-        expect("2/2 online")
 
     def close():
         tmux("send-keys", "C-q")
@@ -116,7 +115,8 @@ model = "test"
         "echo SHELL_READY; cat",
     )
     try:
-        launch("--yolo")
+        open_window("--yolo")
+        expect("2/2 online")
         type_line("/open @alpha")
         type_line("begin handoff")
         expect("private handoff complete")
@@ -154,8 +154,26 @@ model = "test"
         expect("+after edit", absent="report item")
         close()
 
+        original = next((root / "state").iterdir()).name
+        open_window()
+        expect("2/2 online")
+        type_line("separate conversation")
+        expect("separate conversation")
+        close()
+
+        open_window("-c")
+        expect("2/2 online")
+        expect("separate conversation")
+        close()
+
         config.write_text("expand_tool_results = true\n" + config.read_text())
-        launch("--resume")
+        open_window("--resume")
+        expect("begin handoff")
+        expect("separate conversation")
+        tmux("send-keys", "-l", "handoff")
+        expect("begin handoff", absent="separate conversation")
+        tmux("send-keys", "Enter")
+        expect("2/2 online")
         type_line("/inspect @alpha")
         expect("report item 79")
         tmux("send-keys", "F4")
@@ -222,6 +240,9 @@ model = "test"
         expect("Ctrl+Q to Quit")
         expect("Ctrl+C to interrupt")
         expect("unsent draft")
+        close()
+        open_window("--resume", original[:20])
+        expect("last-marker")
         close()
     finally:
         tmux("kill-server")
