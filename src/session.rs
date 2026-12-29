@@ -14,6 +14,7 @@ use crate::{
     chat::{Channel, Chat, Handle, MessageId, Outcome},
     config::{Agent, Permissions, Policy},
     mcp::Change,
+    question::{Delivery as QuestionDelivery, PendingQuestion, QuestionId, Reply, ToolReply},
     runtime::{Delivery, Event, Input, Launch, Request, RequestId, Runtime, Usage},
     store::{Image, Posted, Store},
 };
@@ -25,6 +26,7 @@ pub struct Session {
     agents: BTreeMap<Handle, LiveAgent>,
     streams: StreamMap<Handle, StreamNotifyClose<UnboundedReceiverStream<Event>>>,
     requests: VecDeque<(Handle, Request)>,
+    questions: BTreeMap<QuestionId, PendingQuestion>,
     retiring: Vec<JoinHandle<()>>,
 }
 
@@ -90,6 +92,7 @@ impl Session {
             agents: BTreeMap::new(),
             streams: StreamMap::new(),
             requests: VecDeque::new(),
+            questions: BTreeMap::new(),
             retiring: Vec::new(),
         };
         for name in names {
@@ -106,6 +109,36 @@ impl Session {
     }
     pub fn requests(&self) -> &VecDeque<(Handle, Request)> {
         &self.requests
+    }
+
+    pub fn questions(&self) -> &BTreeMap<QuestionId, PendingQuestion> {
+        &self.questions
+    }
+
+    pub fn answer_question(&mut self, id: QuestionId, reply: Reply) -> Result<Chat> {
+        let std::collections::btree_map::Entry::Occupied(entry) = self.questions.entry(id) else {
+            anyhow::bail!("question already closed")
+        };
+        let inquiry = entry.get();
+        let response = inquiry.resolve(reply)?;
+        let chat = self.store.answer(inquiry, &response)?;
+        let inquiry = entry.remove();
+        match inquiry.delivery {
+            QuestionDelivery::Tool(waiter) => waiter
+                .send(ToolReply {
+                    question_id: id,
+                    from: self.store.directory().human.clone(),
+                    response,
+                })
+                .map_err(|_| anyhow::anyhow!("answer saved but the waiting tool disconnected"))?,
+            QuestionDelivery::DirectMessage => self.deliver_pending(&inquiry.agent)?,
+        }
+        Ok(chat)
+    }
+
+    fn close_waiting_questions(&mut self, name: &Handle) {
+        self.questions
+            .retain(|_, q| q.agent != *name || !q.blocking());
     }
 
     pub fn request(&self, who: &Handle, id: &RequestId) -> Option<&Request> {
@@ -140,6 +173,9 @@ impl Session {
         let introduction = (!native.introduced).then(|| directory.introduction(&agent));
         let uncertain = self.store.uncertain(name)?;
         let permissions = self.policy.for_agent(name);
+        for question in self.store.pending_questions(name)? {
+            self.questions.insert(question.id, question);
+        }
         let (runtime, stream) = Runtime::start(Launch {
             permissions,
             agent,
@@ -169,6 +205,7 @@ impl Session {
         self.flush(name)?;
         self.streams.remove(name);
         self.requests.retain(|(agent, _)| agent != name);
+        self.questions.retain(|_, q| q.agent != *name);
         let agent = self.agents.remove(name).context("agent not attached")?;
         self.retiring.retain(|task| !task.is_finished());
         self.retiring.push(agent.runtime.stop());
@@ -315,6 +352,7 @@ impl Session {
                 true
             }
         });
+        self.close_waiting_questions(name);
         Ok(())
     }
 
@@ -362,6 +400,30 @@ impl Session {
             self.flush(&name)?;
         }
         match event {
+            Event::Ask(call) => {
+                if matches!(
+                    self.agents[&name].status,
+                    Status::Online {
+                        work: Work::Accepting(_),
+                        ..
+                    }
+                ) && let Some(question) = call.register(&name, &mut self.store)
+                {
+                    let id = question.id;
+                    let chat = Chat::direct(name, self.store.directory().human.clone())?;
+                    self.questions.insert(id, question);
+                    return Ok(Update::Posted(chat, id.0));
+                }
+            }
+            Event::QuestionClosed(id) => {
+                if self
+                    .questions
+                    .get(&id)
+                    .is_some_and(|q| q.agent == name && q.blocking())
+                {
+                    self.questions.remove(&id);
+                }
+            }
             Event::Tool(call) => match call.resolve(&name, &mut self.store) {
                 Some(Change::Posted(chat, posted)) => {
                     self.wake(&posted)?;
@@ -388,6 +450,7 @@ impl Session {
                 }
                 if agent.status.idle() {
                     self.requests.retain(|(a, _)| a != &name);
+                    self.close_waiting_questions(&name);
                     self.deliver_pending(&name)?;
                 }
                 if let Outcome::Failed(reason) = outcome {
@@ -438,6 +501,7 @@ impl Session {
             }
             Event::Offline(message) => {
                 self.requests.retain(|(a, _)| a != &name);
+                self.close_waiting_questions(&name);
                 self.store.disconnected(&name)?;
                 let agent = self.agents.get_mut(&name).context("missing agent")?;
                 agent.status = Status::Offline(message.clone());

@@ -1,4 +1,5 @@
 mod catalog;
+mod questions;
 
 pub use catalog::{Catalog, Summary};
 
@@ -10,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
 use crate::{
@@ -90,6 +91,7 @@ impl Store {
         let mut db = connect(&dir)?;
         let tx = db.transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
+        tx.execute_batch(include_str!("store/questions.sql"))?;
         tx.execute(
             "INSERT INTO session(workspace, human) VALUES (?, ?)",
             params![
@@ -107,9 +109,12 @@ impl Store {
         Self::load(db, id, workspace, lock)
     }
 
-    fn load(db: Connection, id: Uuid, workspace: &Path, lock: File) -> Result<Self> {
+    fn load(mut db: Connection, id: Uuid, workspace: &Path, lock: File) -> Result<Self> {
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        ensure!(version == 1, "unsupported session format {version}");
+        ensure!(
+            matches!(version, 1 | 2),
+            "unsupported session format {version}"
+        );
         let human: String = db.query_row(
             "SELECT human FROM session WHERE workspace = ?",
             [workspace.to_str().context("workspace must be UTF-8")?],
@@ -138,11 +143,17 @@ impl Store {
                 .or_default()
                 .insert(member.parse()?);
         }
+        // Only migrate after checking the workspace and loading the saved roster.
+        let tx = db.transaction()?;
+        if version == 1 {
+            tx.execute_batch(include_str!("store/questions.sql"))?;
+        }
         // A dead client cannot tell whether the provider acted before disconnecting.
-        db.execute(
+        tx.execute(
             "UPDATE deliveries SET state = 'uncertain' WHERE state = 'running'",
             [],
         )?;
+        tx.commit()?;
         Ok(Self {
             db,
             directory,
@@ -301,23 +312,7 @@ impl Store {
             .cloned()
             .collect::<Vec<_>>();
         let tx = self.db.transaction()?;
-        let id = MessageId(tx.query_row(
-            "INSERT INTO messages(chat, sender, body) VALUES (?, ?, ?) RETURNING id",
-            params![chat.to_string(), sender.to_string(), body],
-            |row| row.get(0),
-        )?);
-        for image in images {
-            tx.execute(
-                "INSERT INTO images VALUES (?, ?, ?, ?)",
-                params![id.0, image.name, image.mime, image.data],
-            )?;
-        }
-        for agent in &recipients {
-            tx.execute(
-                "INSERT INTO deliveries(message, recipient) VALUES (?, ?)",
-                params![id.0, agent.to_string()],
-            )?;
-        }
+        let id = insert_message(&tx, chat, sender, body, images, &recipients)?;
         tx.commit()?;
         Ok(Posted { id, recipients })
     }
@@ -517,4 +512,32 @@ impl Store {
         result.reverse();
         Ok(result)
     }
+}
+
+fn insert_message(
+    tx: &Transaction<'_>,
+    chat: &Chat,
+    sender: &Handle,
+    body: &str,
+    images: &[Image],
+    recipients: &[Handle],
+) -> Result<MessageId> {
+    let id = MessageId(tx.query_row(
+        "INSERT INTO messages(chat, sender, body) VALUES (?, ?, ?) RETURNING id",
+        params![chat.to_string(), sender.to_string(), body],
+        |row| row.get(0),
+    )?);
+    for image in images {
+        tx.execute(
+            "INSERT INTO images VALUES (?, ?, ?, ?)",
+            params![id.0, image.name, image.mime, image.data],
+        )?;
+    }
+    for agent in recipients {
+        tx.execute(
+            "INSERT INTO deliveries(message, recipient) VALUES (?, ?)",
+            params![id.0, agent.to_string()],
+        )?;
+    }
+    Ok(id)
 }

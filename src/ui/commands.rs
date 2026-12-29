@@ -25,6 +25,7 @@ pub enum Action {
     ClearImages,
     Stop(Option<Handle>),
     Review,
+    Questions,
     Help,
     Quit,
 }
@@ -107,6 +108,7 @@ pub fn parse(input: &str) -> Result<Action> {
         ("/stop", []) => Action::Stop(None),
         ("/stop", [name]) => Action::Stop(Some(name.parse()?)),
         ("/review", []) => Action::Review,
+        ("/questions", []) => Action::Questions,
         ("/help", []) => Action::Help,
         ("/quit", []) => Action::Quit,
         _ => {

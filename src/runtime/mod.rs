@@ -27,7 +27,8 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use crate::{
     chat::{MessageId, Outcome},
     config::{Agent, Backend, Permissions},
-    mcp::{Bridge, Call},
+    mcp::{Bridge, Call, QuestionCall},
+    question::QuestionId,
     store::{Image, NativeSession},
 };
 
@@ -75,6 +76,8 @@ pub struct Usage {
 
 pub enum Event {
     Tool(Call),
+    Ask(QuestionCall),
+    QuestionClosed(QuestionId),
     Online {
         native_id: String,
         models: Vec<String>,

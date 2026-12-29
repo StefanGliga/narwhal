@@ -6,6 +6,7 @@ use anyhow::{Result, ensure};
 use impartial_narwhal::{
     chat::{Chat, Handle},
     config::Config,
+    question::Reply,
     session::{Session, Status, Update},
     store::{Catalog, Store},
 };
@@ -35,6 +36,10 @@ fn start(root: &Path) -> Result<Session> {
 }
 
 async fn settle(session: &mut Session) -> Result<()> {
+    drive_until(session, |s| s.agents().values().all(|a| a.status.idle())).await
+}
+
+async fn drive_until(session: &mut Session, done: impl Fn(&Session) -> bool) -> Result<()> {
     timeout(Duration::from_secs(150), async {
         loop {
             if let Some((name, request)) = session.requests().front() {
@@ -53,7 +58,7 @@ async fn settle(session: &mut Session) -> Result<()> {
                     "{name} did not complete delivery"
                 );
             }
-            if session.agents().values().all(|agent| agent.status.idle()) {
+            if done(session) {
                 return Ok(());
             }
             match session.next_update().await? {
@@ -64,6 +69,73 @@ async fn settle(session: &mut Session) -> Result<()> {
         }
     })
     .await?
+}
+
+#[tokio::test]
+#[ignore = "uses live agents to test the Narwhal question tool alongside native tools"]
+async fn narwhal_questions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session = start(root.path())?;
+    let human: Handle = "@user".parse()?;
+    let agents = [
+        ("@astra".parse::<Handle>()?, false, "harbor-349"),
+        ("@neon".parse::<Handle>()?, true, "pier-916"),
+    ];
+    let result = async {
+        for (agent, asynchronous, _) in &agents {
+            let dm = Chat::direct(human.clone(), agent.clone())?;
+            let instruction = format!(
+                "Disposable Narwhal tool test. Do not access files or run commands. \
+                 Use the narwhal MCP server's ask_question tool exactly once. \
+                 Set async to {asynchronous} and ask one question, 'What is the code word?'. \
+                 If async, end your turn silently after the pending receipt. \
+                 Once the human answers via tool result or DM, use Narwhal send_message \
+                 exactly once to @user containing only their code word."
+            );
+            session.post(&dm, &instruction, &[])?;
+        }
+        drive_until(&mut session, |s| {
+            s.agents().iter().all(|(name, a)| {
+                a.status.idle()
+                    || s.questions()
+                        .values()
+                        .any(|q| q.blocking() && &q.agent == name)
+            })
+        })
+        .await?;
+        ensure!(
+            session.questions().len() == agents.len(),
+            "missing Narwhal question"
+        );
+        for (name, asynchronous, word) in &agents {
+            let q = session
+                .questions()
+                .values()
+                .find(|q| &q.agent == name)
+                .ok_or_else(|| anyhow::anyhow!("{name} did not ask the human"))?;
+            ensure!(q.blocking() != *asynchronous, "{name} used the wrong mode");
+            session.answer_question(q.id, Reply::Submit(vec![word.to_string()]))?;
+        }
+        settle(&mut session).await?;
+        for (name, _, word) in agents {
+            let dm = Chat::direct(human.clone(), name.clone())?;
+            let history = session.store().history(&dm, None, 10)?;
+            ensure!(
+                history.len() == 4 && history[3].from == name && history[3].message.trim() == word,
+                "{name} failed to receive the right answer: {history:?}"
+            );
+        }
+        ensure!(
+            session
+                .store()
+                .history(&Chat::common(), None, 1)?
+                .is_empty(),
+            "question leaked to common"
+        );
+        Ok(())
+    }
+    .await;
+    finish(session, result).await
 }
 
 async fn finish(session: Session, result: Result<()>) -> Result<()> {

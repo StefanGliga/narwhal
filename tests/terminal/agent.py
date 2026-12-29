@@ -16,6 +16,19 @@ def receive(stream):
     return json.loads(stream.readline())
 
 
+def private_text(text):
+    emit(
+        method="session/update",
+        params={
+            "sessionId": "fixture",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            },
+        },
+    )
+
+
 class Chat:
     def __init__(self, server):
         self.child = subprocess.Popen(
@@ -59,13 +72,89 @@ class Chat:
     def post(self, to, text):
         self.tool("send_message", to=to, message=text)
 
+    def cancel_question(self):
+        key = next(self.ids)
+        self.send(
+            id=key,
+            method="tools/call",
+            params={
+                "name": "ask_question",
+                "arguments": {
+                    "async": False,
+                    "questions": [{"question": "Will this wait be cancelled?"}],
+                },
+            },
+        )
+        # The operator steers the same native turn while its MCP call is open.
+        followup = receive(sys.stdin)
+        if followup["method"] != "session/prompt":
+            raise RuntimeError("expected a follow-up")
+        if "drop the connection" in followup["params"]["prompt"][0]["text"]:
+            self.close()
+            private_text("MCP relay closed")
+        else:
+            self.send(method="notifications/cancelled", params={"requestId": key})
+            self.post("@operator", "cancelled only the tool")
+        # Keep the turn alive until the UI verifies the tool left the inbox.
+        if receive(sys.stdin)["method"] != "session/cancel":
+            raise RuntimeError("expected a turn interrupt")
+        emit(id=followup["id"], result={"stopReason": "cancelled"})
+
     def close(self):
         self.child.stdin.close()
         self.child.wait(timeout=5)
 
 
 def prompt(chat, text):
-    if "begin handoff" in text:
+    if "cancel a blocking call" in text:
+        chat.cancel_question()
+        return "cancelled"
+    elif "request a decision now" in text:
+        reply = chat.tool(
+            "ask_question",
+            **{
+                "async": False,
+                "questions": [
+                    {"question": "Which compiler?", "options": ["GCC", "Clang"]},
+                    {"question": "What build label?"},
+                ],
+            },
+        )
+        if reply["from"] != "@operator":
+            raise RuntimeError(f"unexpected answer sender {reply}")
+        if reply["status"] == "declined":
+            chat.post("@operator", "decision declined")
+        else:
+            answers = [item["answer"] for item in reply["answers"]]
+            chat.post("@operator", f"tool received {' and '.join(answers)}")
+    elif "request a later decision" in text:
+        receipt = chat.tool(
+            "ask_question",
+            **{
+                "async": True,
+                "questions": [
+                    {"question": "Which target?", "options": ["Linux", "BSD"]}
+                ],
+            },
+        )
+        if receipt["status"] != "pending":
+            raise RuntimeError(receipt)
+        chat.post("@operator", f"continued after question #{receipt['question_id']}")
+        if "stay busy" in text:
+            followup = receive(sys.stdin)
+            expected = f"Reply to question #{receipt['question_id']}"
+            if (
+                followup["method"] != "session/prompt"
+                or expected not in followup["params"]["prompt"][0]["text"]
+            ):
+                raise RuntimeError("wrong follow-up for the active turn")
+            emit(id=followup["id"], result={"stopReason": "end_turn"})
+            chat.post("@operator", "steered while working")
+    elif "Reply to question #" in text:
+        if "Which target?" not in text or "BSD" not in text:
+            raise RuntimeError(f"unexpected extra turn {text}")
+        chat.post("@operator", "got the deferred reply")
+    elif "begin handoff" in text:
         chat.tool("create_chat", name="#pair", participants=["@beta"])
         chat.post("#pair", "inspect this group")
     elif "inspect this group" in text:
@@ -120,16 +209,7 @@ def prompt(chat, text):
         answer = receive(sys.stdin)["result"]["outcome"]
         chat.post("@operator", f"permission {answer['optionId']}")
     elif "wait for cancellation" in text:
-        emit(
-            method="session/update",
-            params={
-                "sessionId": "fixture",
-                "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": "Waiting for the interrupt"},
-                },
-            },
-        )
+        private_text("Waiting for the interrupt")
         if receive(sys.stdin)["method"] != "session/cancel":
             raise RuntimeError("expected an interrupt")
         return "cancelled"

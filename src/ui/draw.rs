@@ -24,6 +24,7 @@ use super::{
 impl Ui {
     pub(super) fn draw(&mut self, frame: &mut Frame, session: &Session) -> Result<()> {
         let area = frame.area();
+        self.questions.banner = Rect::default();
         if area.width < 32 || area.height < 9 {
             self.timeline.hide();
             frame.render_widget(
@@ -33,10 +34,34 @@ impl Ui {
             );
             return Ok(());
         }
+        self.prepare_questions(session);
         let footer_height = if area.width < 78 { 2 } else { 1 };
-        let [top, middle, bottom] =
+        let [top, workspace, bottom] =
             Layout::vertical([Length(1), Min(1), Length(footer_height)]).areas(area);
         header(frame, top, session);
+        let middle = if let Some(q) = session.questions().values().next() {
+            let [banner, content] = Layout::vertical([Length(1), Min(1)]).areas(workspace);
+            self.questions.banner = banner;
+            let preview = q.batch.questions()[0]
+                .question
+                .lines()
+                .next()
+                .unwrap_or_default();
+            frame.render_widget(
+                Line::from(vec![
+                    format!(" F5 Questions ({}) ", session.questions().len())
+                        .bg(WARN)
+                        .fg(Color::Black)
+                        .bold(),
+                    format!("  {}  ", q.agent).fg(ACCENT).bold(),
+                    plain(preview).into(),
+                ]),
+                banner,
+            );
+            content
+        } else {
+            workspace
+        };
         if area.width >= 72 {
             let [nav, main] =
                 Layout::horizontal([Length((area.width / 5).clamp(21, 29)), Min(1)]).areas(middle);
@@ -49,7 +74,7 @@ impl Ui {
             self.chat(frame, middle, session)?;
         }
         self.footer(frame, bottom);
-        self.dialog(frame, middle, session)
+        self.dialog(frame, workspace, session)
     }
 
     fn chat(&mut self, frame: &mut Frame, main: Rect, session: &Session) -> Result<()> {
@@ -250,6 +275,8 @@ impl Ui {
                 plain(message).lines().next().unwrap_or_default()
             ))
             .fg(WARN)
+        } else if matches!(self.panel, Some(Panel::Inbox | Panel::Question(_))) {
+            Line::from(" Esc later   F5 questions").fg(QUIET)
         } else if self.panel.is_some() {
             Line::from(" Esc close   Wheel / PgUp / PgDn scroll").fg(QUIET)
         } else if self.focus == Focus::Navigation {
@@ -328,6 +355,13 @@ fn status(
 ) -> (&'static str, &'static str, Color) {
     if session.requests().iter().any(|(h, _)| h == name) {
         return ("?", "Review", WARN);
+    }
+    if session
+        .questions()
+        .values()
+        .any(|q| &q.agent == name && q.blocking())
+    {
+        return ("?", "Waiting", WARN);
     }
     match &agent.status {
         Status::Connecting => ("◌", "Connecting", QUIET),
@@ -409,6 +443,15 @@ impl Ui {
         };
         let mut editor = None;
         let (title, body, hint) = match panel {
+            Panel::Inbox => {
+                self.questions.draw_inbox(frame, bounds, session);
+                return Ok(());
+            }
+            Panel::Question(id) => {
+                self.questions
+                    .draw_form(frame, bounds, &session.questions()[id]);
+                return Ok(());
+            }
             Panel::Guide => {
                 let mut lines = vec![
                     Line::from(
@@ -421,6 +464,7 @@ impl Ui {
                     Line::from("Wheel, drag the scrollbar or PgUp / PgDn to scroll."),
                     Line::from("Ctrl+End follow   Alt+1…9 jump   Ctrl+Q quit"),
                     Line::from("Enter send   Ctrl+J newline   F2 review   F3 status"),
+                    Line::from("F5 questions   ↑↓ choose or type   Enter next/send   ⇧Tab back"),
                     Line::from(
                         "Click ▸ / ▾ to show or hide an entry. F4 toggles all tool details.",
                     ),

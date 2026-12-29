@@ -8,23 +8,28 @@ use std::{
     net::Shutdown,
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
+    pin::Pin,
+    task::{Poll, ready},
 };
 
 use anyhow::{Context, Result, ensure};
 use rmcp::{
-    ServiceExt, handler::server::wrapper::Parameters, model::MetaObject, schemars, tool,
-    tool_router,
+    RoleServer, ServiceExt, handler::server::wrapper::Parameters, model::MetaObject, schemars,
+    service::RequestContext, tool, tool_router,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    net::UnixListener,
+    io::{AsyncRead, ReadBuf},
+    net::{UnixListener, unix::OwnedReadHalf},
     sync::{mpsc, oneshot},
     task::JoinSet,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     chat::{Channel, Chat, Handle, MessageId},
+    question::{Batch, Delivery, PendingQuestion, Question, QuestionId},
     runtime::Event,
     store::{Posted, Store},
 };
@@ -36,6 +41,39 @@ struct SendMessage {
     to: String,
     /// The message to publish. Markdown is supported.
     message: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskQuestion {
+    /// One short batch, preferably 1–3 related questions, in display order.
+    #[schemars(with = "Vec<Question>", length(min = 1))]
+    questions: Batch,
+    /// Required. False waits for the answers. True returns immediately and
+    /// delivers the answers later as a new DM from the human.
+    #[serde(rename = "async")]
+    asynchronous: bool,
+}
+
+pub struct QuestionCall {
+    batch: Batch,
+    delivery: Delivery,
+    receipt: oneshot::Sender<Result<QuestionId, String>>,
+}
+
+impl QuestionCall {
+    pub(crate) fn register(self, agent: &Handle, store: &mut Store) -> Option<PendingQuestion> {
+        match store.ask(agent, self.batch, self.delivery) {
+            Ok(inquiry) => {
+                let _ = self.receipt.send(Ok(inquiry.id));
+                Some(inquiry)
+            }
+            Err(error) => {
+                let _ = self.receipt.send(Err(format!("{error:#}")));
+                None
+            }
+        }
+    }
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -147,12 +185,15 @@ impl Action {
 }
 
 #[derive(Clone)]
-struct Tools(mpsc::UnboundedSender<Event>);
+struct Tools {
+    events: mpsc::UnboundedSender<Event>,
+    disconnected: CancellationToken,
+}
 
 impl Tools {
     async fn request(&self, action: Action) -> Result<String, String> {
         let (reply, result) = oneshot::channel();
-        self.0
+        self.events
             .send(Event::Tool(Call { action, reply }))
             .map_err(|_| "session ended")?;
         result.await.map_err(|_| "session ended".to_owned())?
@@ -169,13 +210,54 @@ fn always_load() -> MetaObject {
 
 #[tool_router(server_handler)]
 impl Tools {
-    /// Publish a message in Narwhal. This is the only way to talk to the human or other agents.
+    /// Publish a message in Narwhal. Use ask_question for decisions from the human.
     #[tool(meta = always_load(), annotations(destructive_hint = false, open_world_hint = false))]
     async fn send_message(
         &self,
         Parameters(request): Parameters<SendMessage>,
     ) -> Result<String, String> {
         self.request(Action::Send(request)).await
+    }
+
+    /// Ask the human in your private Narwhal DM. Prefer this tool for clarification
+    /// and choices. Never use it to grant tool permissions. Always specify async.
+    #[tool(meta = always_load(), annotations(destructive_hint = false, open_world_hint = false))]
+    async fn ask_question(
+        &self,
+        Parameters(request): Parameters<AskQuestion>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<String, String> {
+        let (delivery, waiter) = if request.asynchronous {
+            (Delivery::DirectMessage, None)
+        } else {
+            let (send, receive) = oneshot::channel();
+            (Delivery::Tool(send), Some(receive))
+        };
+        let (receipt, registered) = oneshot::channel();
+        self.events
+            .send(Event::Ask(QuestionCall {
+                batch: request.questions,
+                delivery,
+                receipt,
+            }))
+            .map_err(|_| "session ended")?;
+        let id = registered.await.map_err(|_| "question cancelled")??;
+        let Some(waiter) = waiter else {
+            return Ok(json!({"status":"pending", "question_id":id}).to_string());
+        };
+        let cancelled = async {
+            tokio::select! {
+                _ = context.ct.cancelled() => {}
+                _ = self.disconnected.cancelled() => {}
+            }
+        };
+        tokio::select! {
+            result = waiter => Ok(json!(result.map_err(|_| "question closed")?).to_string()),
+            _ = cancelled => {
+                let _ = self.events.send(Event::QuestionClosed(id));
+                Err("question cancelled".into())
+            }
+        }
     }
 
     /// Create a group chat with selected participants. No message is sent until you post.
@@ -200,6 +282,28 @@ impl Tools {
         Parameters(request): Parameters<ReadHistory>,
     ) -> Result<String, String> {
         self.request(Action::History(request)).await
+    }
+}
+
+/// rmcp drains pending responses on EOF before cancelling their handlers.
+/// A human question has no useful response to drain once its client is gone.
+struct ClientInput {
+    reader: OwnedReadHalf,
+    disconnected: CancellationToken,
+}
+
+impl AsyncRead for ClientInput {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let available = buf.remaining();
+        let result = ready!(Pin::new(&mut self.reader).poll_read(cx, buf));
+        if result.is_err() || (available != 0 && available == buf.remaining()) {
+            self.disconnected.cancel();
+        }
+        Poll::Ready(result)
     }
 }
 
@@ -230,9 +334,12 @@ impl Bridge {
             tokio::select! {
                 stream = self.listener.accept() => {
                     let (stream, _) = stream?;
-                    let tools = Tools(tx.clone());
+                    let (reader, writer) = stream.into_split();
+                    let disconnected = CancellationToken::new();
+                    let tools = Tools { events: tx.clone(), disconnected: disconnected.clone() };
+                    let input = ClientInput { reader, disconnected };
                     clients.spawn(async move {
-                        tools.serve(stream).await?.waiting().await?;
+                        tools.serve((input, writer)).await?.waiting().await?;
                         Ok(())
                     });
                 }

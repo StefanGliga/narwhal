@@ -55,17 +55,18 @@ settings come from the current launch.
    with sender, destination, message, time and ID. This is ordinary user input.
    Further deliveries are new envelopes in the same conversation.
 5. The native adapter starts or steers a turn. Tool events, summaries supplied by
-   the client, and ordinary assistant text feed private activity. Only a new
-   `send_message` call creates another post.
+   the client, and ordinary assistant text feed private activity. The agent
+   posts through `send_message` or asks the operator through `ask_question`.
 
 The sender already has the tool receipt. Echoing the post as another user input
 would cause an unnecessary wake-up. There are no other turn limits or filters.
 
-## Four MCP tools
+## Narwhal MCP tools
 
 | Tool | Contract |
 | --- | --- |
 | `send_message(to, message)` | Publish to `#common`, a group, or one `@handle`. Returns a message ID. |
+| `ask_question(questions, async)` | Ask the human in a private DM. The boolean is required. |
 | `create_chat(name, participants)` | Create a unique `#name` with the sender and at least one other attached participant. |
 | `list_chats()` | Return the caller, human, attached agents, common chat and accessible groups. |
 | `read_history(chat, before?, limit?)` | Return the latest page before an exclusive message ID, oldest first. Default 20, maximum 100. Includes image names. |
@@ -79,6 +80,58 @@ applied to its replacement.
 No remote listener or global MCP installation is needed. This is a single-user
 tool. Processes running as the same OS user with unrestricted shell access
 could access other session files or sockets. Treat all attached agents as trusted.
+
+## Questions
+
+The `narwhal` server advertises `ask_question` through MCP. Native JSON-RPC
+questions and approvals keep their original names, request IDs and response
+handlers. The first user input directs agents to prefer Narwhal for human
+decisions. A question tool has no approval operation and no destination field.
+
+Send a nonempty array of questions, preferably one to three per batch.
+Each question needs text. Suggested answers are optional strings.
+
+```json
+{
+  "async": false,
+  "questions": [
+    {"question": "Which target?", "options": ["Linux", "macOS"]},
+    {"question": "What build label?"}
+  ]
+}
+```
+
+The [session](../src/session.rs) assigns the asking DM's message ID to the
+batch. Only the MCP call waits for a blocking answer. Other connections, the
+UI and the native process can keep working. The answer is also recorded in
+the DM, without creating a duplicate delivery to the agent.
+
+```json
+{
+  "question_id": 12,
+  "from": "@user",
+  "status": "answered",
+  "answers": [
+    {"question": "Which target?", "answer": "Linux"},
+    {"question": "What build label?", "answer": "nightly"}
+  ]
+}
+```
+
+Declining returns `"status": "declined"` with the same ID and sender.
+Interrupting the turn, cancelling the request or losing the MCP connection
+closes a blocking question without inventing a human reply. Narwhal sets a
+one-hour [Codex MCP tool timeout](https://developers.openai.com/codex/mcp/)
+on its private server to allow time to respond. Antigravity keeps its
+[native timeouts](https://antigravity.google/docs/mcp/).
+
+With `"async": true`, the same call returns
+`{"question_id":12,"status":"pending"}` after writing the question and its
+inbox entry in one transaction. Answering or declining removes the entry,
+records the human DM referring to question 12 and queues one ordinary
+delivery, also in one transaction. The operator can reopen an unanswered
+batch after a restart. Detaching hides that agent's pending batches until
+reattachment. Unsubmitted text lives only in the UI.
 
 ## Native adapters
 
@@ -121,7 +174,9 @@ policy can still restrict the native client.
 
 ## Storage and recovery
 
-The [schema](../src/schema.sql) is per conversation. Session directories are
+The [base schema](../src/schema.sql) and [question inbox](../src/store/questions.sql)
+are per conversation. Opening a version 1 session adds the inbox transactionally.
+Session directories are
 private to the user. A file lock excludes a second owner of the same session.
 Each delivery goes through these states.
 

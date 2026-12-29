@@ -36,8 +36,12 @@ async fn stdio_tools_attribute_the_caller_and_respect_membership() -> Result<()>
         let server = tokio::spawn(async move { bridge.serve(tx).await });
         let owner = tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
-                if let Event::Tool(call) = event {
-                    call.resolve(&me, &mut store);
+                match event {
+                    Event::Tool(call) => {
+                        call.resolve(&me, &mut store);
+                    }
+                    Event::Ask(_) => panic!("an invalid question reached the session"),
+                    _ => {}
                 }
             }
             store
@@ -45,6 +49,24 @@ async fn stdio_tools_attribute_the_caller_and_respect_membership() -> Result<()>
         let client = ().serve((relay.stdout.take().unwrap(), relay.stdin.take().unwrap())).await?;
         let tools = client.list_all_tools().await?;
         assert!(tools.iter().any(|t| t.name == "send_message"));
+        let ask = tools.iter().find(|t| t.name == "ask_question").unwrap();
+        assert!(
+            ask.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("async"))
+        );
+        for args in [
+            json!({"questions":[{"question":"Missing mode?"}]}),
+            json!({"async":true, "questions":[]}),
+            json!({"async":false, "questions":[{"question":"  "}]}),
+            json!({"async":true, "to":"#common", "questions":[{"question":"Publish?"}]}),
+        ] {
+            let call = CallToolRequestParams::new("ask_question")
+                .with_arguments(args.as_object().unwrap().clone());
+            let response = client.call_tool(call).await;
+            assert!(response.is_err() || response?.is_error == Some(true));
+        }
         let post = |args: serde_json::Value| {
             client.call_tool(
                 CallToolRequestParams::new("send_message")

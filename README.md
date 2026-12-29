@@ -4,8 +4,8 @@ Narwhal is a terminal chat for working with several coding agents in one checkou
 `#common` to talk to everyone, create a smaller group, or DM a specific agent. Switch
 to an agent's activity view to inspect its native tools, output, and edits.
 
-Each agent keeps its own conversation. It publishes a message only by calling
-`send_message`. The agents can coordinate with each other while you work.
+Each agent keeps its own conversation. It uses `send_message` to post to a
+chat and `ask_question` to ask you for a decision in private.
 
 ## Quick start
 
@@ -86,6 +86,28 @@ to return to the chat pane. Press **F2** to review a permission request.
 A conversation can continue without you. Use `/stop` to interrupt all current work.
 Coordinate large edits explicitly and review changes with Git.
 
+## Questions from agents
+
+Narwhal's `ask_question` tool asks a short batch of questions in the DM
+between you and the asking agent. The agent must choose a mode on every call.
+
+| Agent's choice | What you see | What the agent receives |
+| --- | --- | --- |
+| `async: false` | The form takes focus. Another open question or native review keeps its turn. | Your answers in the waiting tool call |
+| `async: true` | A banner leaves your draft alone. Press **F5** or click the banner to open the inbox. | A question ID immediately, then a DM that wakes or steers the agent |
+
+Choose a suggestion with ↑ / ↓ or a click, or start typing a custom answer.
+Tab switches between suggestions and the write-in field. Enter advances to
+the next question or sends the whole batch on the last one. Shift+Tab goes
+back. Ctrl+N declines the batch. **Esc** leaves it for later in F5 and keeps
+your draft until you exit. An ordinary DM does not submit the form.
+
+The question and your response stay in your DM history. Pending async
+questions survive reopening the session. A blocking question closes if its
+tool call ends, times out or disconnects. The original question stays in the
+DM. Native questions and permission requests still use **F2**. Answering a
+Narwhal question never grants tool permissions.
+
 ## Controls
 
 | Key | Action |
@@ -101,12 +123,13 @@ Coordinate large edits explicitly and review changes with Git.
 | Drag the scrollbar or click its track | Scroll the visible history of a chat or agent |
 | Ctrl+End | Return to the latest message |
 | F1 / Esc | Open help / close a dialog |
-| F2 | Review the next permission request or question |
+| F2 | Review a native permission request or question |
 | Ctrl+Y / Ctrl+N in review | Approve the displayed scope / deny |
 | F3 | Show status, pending work and uncertain deliveries |
 | Click ▸ / ▾ in private activity | Expand or collapse one tool entry or file edit |
 | F4 | Expand or collapse all tool details for this run |
-| Ctrl+C | Interrupt the agent in its DM or activity view, otherwise interrupt all |
+| F5 | Open the Narwhal question inbox |
+| Ctrl+C | Interrupt the agent in its DM, activity view or question form, otherwise interrupt all in the workspace |
 | Ctrl+Q | Exit, with confirmation while agents are working |
 
 On narrow terminals, Tab opens the navigation list in place of the chat.
@@ -137,6 +160,7 @@ underscores after the sigil.
 | `/fresh @neon` | Confirm a new private context while retaining chat and activity history |
 | `/retry @neon 42` | Replay a cancelled or uncertain delivery by message ID |
 | `/help`, `/review`, `/quit` | Keyboard guide, request review, exit |
+| `/questions` | Open the private question inbox |
 
 Image paths resolve against the checkout. PNG, JPEG and WebP attachments share a
 10 MiB limit per message. Image support also depends on the selected model.
@@ -217,6 +241,10 @@ then press Enter. Ctrl+U clears the filter and Esc cancels.
 
 `--resume SESSION_ID` accepts a unique ID prefix. `--resume-last`, `--continue`
 and `-c` all open the most recent session directly.
+
+Opening a session from before the question inbox upgrades its database to
+version 2. Older binaries cannot reopen an upgraded database. Listing sessions
+or browsing the picker leaves their schema unchanged.
 
 On Linux, session databases live under `$XDG_STATE_HOME/narwhal/sessions`
 (normally `~/.local/state/narwhal/sessions`). Use `--state-dir PATH` to choose

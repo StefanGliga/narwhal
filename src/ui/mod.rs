@@ -1,5 +1,7 @@
 mod commands;
+mod controls;
 mod draw;
+mod questions;
 mod scrollbar;
 mod startup;
 mod timeline;
@@ -10,12 +12,14 @@ use anyhow::{Context, Result, bail, ensure};
 use crossterm::{
     event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+        Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent,
+        MouseEventKind,
     },
     execute,
 };
 use impartial_narwhal::{
     chat::{Chat, Handle},
+    question::QuestionId,
     runtime::{Request, RequestId},
     session::{Session, Update},
     store::Image,
@@ -170,6 +174,8 @@ impl Default for Draft {
 
 enum Panel {
     Guide,
+    Inbox,
+    Question(QuestionId),
     Models(Handle),
     Status,
     Fresh(Handle),
@@ -188,6 +194,7 @@ struct Ui {
     drafts: BTreeMap<View, Draft>,
     unread: BTreeMap<View, usize>,
     timeline: Timeline,
+    questions: questions::Questions,
     panel: Option<Panel>,
     panel_scroll: u16,
     info: Option<String>,
@@ -203,6 +210,7 @@ impl Ui {
             drafts: BTreeMap::new(),
             unread: BTreeMap::new(),
             timeline: Timeline::new(expand_tool_results),
+            questions: questions::Questions::default(),
             panel: None,
             panel_scroll: 0,
             info: None,
@@ -312,6 +320,9 @@ impl Ui {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (self.panel.as_mut(), key.code) {
             (_, KeyCode::Char('q')) if ctrl => self.quit(session),
+            (Some(Panel::Inbox | Panel::Question(_)), _) => {
+                return self.question_event(session, Event::Key(key));
+            }
             (_, KeyCode::PageUp) => self.scroll(Direction::Up, Step::Page),
             (_, KeyCode::PageDown) => self.scroll(Direction::Down, Step::Page),
             (Some(_), KeyCode::Esc | KeyCode::F(1)) => self.panel = None,
@@ -348,6 +359,7 @@ impl Ui {
             (_, KeyCode::F(1)) => self.overlay(Panel::Guide),
             (_, KeyCode::F(2)) => self.review(session)?,
             (_, KeyCode::F(3)) => self.overlay(Panel::Status),
+            (_, KeyCode::F(5)) => self.show_inbox(session)?,
             (_, KeyCode::F(4)) => {
                 let state = if self.timeline.toggle_all() {
                     "expanded"
@@ -405,9 +417,26 @@ impl Ui {
         Ok(())
     }
 
+    fn mouse(&mut self, session: &mut Session, mouse: MouseEvent) -> Result<bool> {
+        let event = Event::Mouse(mouse);
+        if matches!(self.panel, Some(Panel::Inbox | Panel::Question(_))) {
+            self.question_event(session, event)?;
+        } else if self.panel.is_none() && controls::click(&event, self.questions.banner) {
+            self.show_inbox(session)?;
+        } else {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => self.scroll(Direction::Up, Step::Wheel),
+                MouseEventKind::ScrollDown => self.scroll(Direction::Down, Step::Wheel),
+                _ => return Ok(self.panel.is_none() && self.timeline.mouse(mouse)),
+            }
+        }
+        Ok(true)
+    }
+
     fn paste(&mut self, text: &str) {
         let area = match &mut self.panel {
             Some(Panel::Review { input, .. }) => input.as_mut(),
+            Some(Panel::Question(id)) => return self.questions.paste(*id, text),
             Some(_) => return,
             None if self.focus == Focus::Navigation => {
                 self.info = Some("Press Tab to focus the chat before pasting".into());
@@ -493,6 +522,7 @@ impl Ui {
             Action::Stop(Some(name)) => session.interrupt(&name)?,
             Action::Stop(None) => session.stop_all()?,
             Action::Review => self.review(session)?,
+            Action::Questions => self.show_inbox(session)?,
             Action::Help => self.overlay(Panel::Guide),
             Action::Quit => self.quit(session),
         }
@@ -577,11 +607,10 @@ impl Terminal {
                         }
                     }
                     Some(Event::Paste(text)) => ui.paste(&text),
-                    Some(Event::Mouse(mouse)) => match mouse.kind {
-                        MouseEventKind::ScrollUp => ui.scroll(Direction::Up, Step::Wheel),
-                        MouseEventKind::ScrollDown => ui.scroll(Direction::Down, Step::Wheel),
-                        _ if ui.panel.is_none() && ui.timeline.mouse(mouse) => {}
-                        _ => continue,
+                    Some(Event::Mouse(mouse)) => match ui.mouse(session, mouse) {
+                        Ok(false) => continue,
+                        Ok(true) => {}
+                        Err(error) => ui.info = Some(format!("{error:#}")),
                     },
                     None => break,
                     _ => {}

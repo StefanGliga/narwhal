@@ -21,9 +21,10 @@ pub(super) fn command(executable: &Path, socket: &Path) -> Result<Command> {
     let mut cmd = Command::new("codex");
     let exe = serde_json::to_string(executable)?;
     let args = serde_json::to_string(&json!(["mcp-bridge", socket]))?;
-    // Apply the chat tool policy only to the server started by this process.
+    // Leave time for a human to answer a blocking question. Scope both the
+    // timeout and the tool policy to this process's private Narwhal server.
     cmd.args(["app-server","--stdio","-c"]).arg(format!(
-        "mcp_servers.narwhal={{ command={exe}, args={args}, required=true, default_tools_approval_mode=\"approve\" }}"
+        "mcp_servers.narwhal={{ command={exe}, args={args}, required=true, tool_timeout_sec=3600, default_tools_approval_mode=\"approve\" }}"
     ));
     Ok(cmd)
 }

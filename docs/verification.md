@@ -37,6 +37,9 @@ actual MCP relay and checks the user-visible results.
   and scrolls a single long post in both directions with the wheel and by
   dragging the scrollbar, keeping a draft intact. It opens tool output and a
   file edit separately, then resumes with a different display preference.
+  The questions scenario checks a blocking batch alongside another agent's
+  native approval, an async answer after resume, steering a busy agent, and
+  cancellation by both MCP notification and connection loss.
   One peer writes a file and exits before acknowledging a turn. The check
   inspects that file after restart and after using the explicit retry command
   shown by the UI.
@@ -67,6 +70,7 @@ A client's own defaults may already grant broad access.
 | Scenario | Evidence |
 | --- | --- |
 | Unused session | Both clients reconnect after a prompt-free launch |
+| Narwhal questions | Codex waits for an MCP answer and Antigravity gets a deferred DM. Only the correct agent returns each code word. |
 | DM relay and resume | The user gets the code word from the second agent, common stays empty, then both agents recall it after reopening |
 | Agent-created group | The creator and invited peer exchange a request, the human remains outside the group and gets the requested DM |
 | Active steering | Follow-ups arrive while agents are working and each produces the requested second DM |
