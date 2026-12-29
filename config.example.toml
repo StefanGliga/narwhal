@@ -6,6 +6,10 @@ human = "@user"
 # trusted environment. --yolo or --yolo=false overrides all config settings.
 yolo = false
 
+# Show full tool results and file edits in private activity on startup.
+# Click an entry to toggle its details in the current session.
+expand_tool_results = false
+
 # Optional exceptions by handle, including agents added from the TUI.
 # [permissions]
 # "@neon" = "unrestricted"

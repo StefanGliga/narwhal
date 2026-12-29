@@ -193,14 +193,14 @@ struct Ui {
 }
 
 impl Ui {
-    fn new(session: &Session) -> Result<Self> {
+    fn new(session: &Session, expand_tool_results: bool) -> Result<Self> {
         Ok(Self {
             focus: Focus::Chat,
             current: View::common(),
             nav: navigation(session)?,
             drafts: BTreeMap::new(),
             unread: BTreeMap::new(),
-            timeline: Timeline::default(),
+            timeline: Timeline::new(expand_tool_results),
             panel: None,
             panel_scroll: 0,
             info: None,
@@ -210,7 +210,7 @@ impl Ui {
 
     fn select(&mut self, view: View) {
         self.current = view;
-        self.timeline = Timeline::default();
+        self.timeline.reset_view();
     }
 
     fn switch(&mut self, direction: Direction) {
@@ -347,6 +347,14 @@ impl Ui {
             (_, KeyCode::F(1)) => self.overlay(Panel::Guide),
             (_, KeyCode::F(2)) => self.review(session)?,
             (_, KeyCode::F(3)) => self.overlay(Panel::Status),
+            (_, KeyCode::F(4)) => {
+                let state = if self.timeline.toggle_all() {
+                    "expanded"
+                } else {
+                    "collapsed"
+                };
+                self.info = Some(format!("Tool results and edits {state}"));
+            }
             (_, KeyCode::Tab | KeyCode::BackTab) => {
                 self.focus = match self.focus {
                     Focus::Chat => Focus::Navigation,
@@ -517,8 +525,8 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub async fn run(session: &mut Session) -> Result<()> {
-    let mut ui = Ui::new(session)?;
+pub async fn run(session: &mut Session, expand_tool_results: bool) -> Result<()> {
+    let mut ui = Ui::new(session, expand_tool_results)?;
     let mut terminal = ratatui::try_init()?;
     let _guard = TerminalGuard;
     execute!(io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;

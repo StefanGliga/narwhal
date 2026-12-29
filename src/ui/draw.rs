@@ -258,6 +258,8 @@ impl Ui {
             Line::from(" ↑↓ choose   Enter / Tab chat").fg(ACCENT)
         } else if self.timeline.scrolled() {
             Line::from(" Ctrl+End follow   Tab navigate").fg(ACCENT)
+        } else if matches!(self.current, View::Agent(_)) {
+            Line::from(" Click ▸ for details   F4 toggle all").fg(QUIET)
         } else if context.width < 37 {
             Line::from(" F1 help   Tab navigate").fg(QUIET)
         } else {
@@ -421,6 +423,9 @@ impl Ui {
                     Line::from("Wheel, drag the scrollbar or PgUp / PgDn to scroll."),
                     Line::from("Ctrl+End follow   Alt+1…9 jump   Ctrl+Q quit"),
                     Line::from("Enter send   Ctrl+J newline   F2 review   F3 status"),
+                    Line::from(
+                        "Click ▸ / ▾ to show or hide an entry. F4 toggles all tool details.",
+                    ),
                     Line::from("Ctrl+C interrupts this DM’s agent or all agents in a group."),
                     Line::from("Other participants’ DMs and private activity are read-only."),
                     Line::default(),

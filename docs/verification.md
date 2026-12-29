@@ -31,7 +31,8 @@ actual MCP relay and checks the user-visible results.
 - [The tmux check](../tests/terminal/check.py) covers a private group handoff,
   approvals, cancellation, resize and reopening. It also checks mouse reporting
   and scrolls a single long post in both directions with the wheel and by
-  dragging the scrollbar, keeping a draft intact.
+  dragging the scrollbar, keeping a draft intact. It opens tool output and a
+  file edit separately, then resumes with a different display preference.
   One peer writes a file and exits before acknowledging a turn. The check
   inspects that file after restart and after using the explicit retry command
   shown by the UI.

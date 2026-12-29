@@ -38,7 +38,7 @@ pub struct Posted {
     pub recipients: Vec<Handle>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ActivityId(pub i64);
 
 #[derive(Debug)]

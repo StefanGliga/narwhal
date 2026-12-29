@@ -50,6 +50,14 @@ model = "test"
         tmux("send-keys", "-l", text)
         tmux("send-keys", "Enter")
 
+    def click(screen, label):
+        for y, line in enumerate(screen.splitlines(), 1):
+            if label in line:
+                x = line.index(label) + 1
+                tmux("send-keys", "-l", f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+                return
+        raise RuntimeError(f"No {label!r} to click on screen\n{screen}")
+
     def wheel(button, count):
         # send-keys can inject bytes even if the TUI never asked for mouse
         # reports. Require the same negotiation a real terminal would see.
@@ -124,13 +132,34 @@ model = "test"
         tmux("send-keys", "Enter")
         expect("inspect this group")
         tmux("resize-window", "-x", "120", "-y", "34")
+        # Wait for the wide layout before using positions from the screen.
+        expect("2/2 online")
         type_line("unwanted post")
         expect("You cannot post here")
         tmux("send-keys", "BTab", "Up", "Up", "Tab")
         expect("review done")
+        type_line("/open @alpha")
+        type_line("emit sample results")
+        expect("sample ready")
+        type_line("/inspect @alpha")
+        compact = expect("sample.rs", absent="report item")
+        if "+after edit" in compact:
+            raise RuntimeError(f"Diff expanded by default\n{compact}")
+        click(compact, "▸ Output")
+        click(expect("report item 0", absent="report item 79"), "▾ Output")
+        click(expect("sample.rs", absent="report item"), "▸ Edit")
+        expect("+after edit")
+        type_line("/open #common")
+        type_line("/inspect @alpha")
+        expect("+after edit", absent="report item")
         close()
 
+        config.write_text("expand_tool_results = true\n" + config.read_text())
         launch("--resume")
+        type_line("/inspect @alpha")
+        expect("report item 79")
+        tmux("send-keys", "F4")
+        expect("sample.rs", absent="report item")
         type_line("/open @alpha")
         expect("private handoff complete")
         type_line("report permissions")

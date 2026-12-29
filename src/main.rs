@@ -102,6 +102,7 @@ fn main() -> Result<()> {
     );
     let config = Config::load(cli.config.as_deref())?;
     let policy = config.policy(cli.yolo);
+    let expand_tool_results = config.expand_tool_results;
     let store = match &cli.resume {
         Some(prefix) => catalog()?.resume(prefix)?,
         None => Store::create(&root, &cwd, config)?,
@@ -112,7 +113,7 @@ fn main() -> Result<()> {
         .build()?;
     let result = rt.block_on(async {
         let mut session = Session::open(store, std::env::current_exe()?, policy)?;
-        let outcome = ui::run(&mut session).await;
+        let outcome = ui::run(&mut session, expand_tool_results).await;
         let closed = session.shutdown().await;
         outcome.and(closed)
     });

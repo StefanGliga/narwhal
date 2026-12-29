@@ -74,6 +74,36 @@ def prompt(chat, text):
     elif "review done" in text:
         roster = chat.tool("list_chats")
         chat.post(roster["human"], "private handoff complete")
+    elif "emit sample results" in text:
+        emit(
+            method="session/update",
+            params={
+                "sessionId": "fixture",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "sample",
+                    "status": "completed",
+                    "content": [
+                        {
+                            "type": "content",
+                            "content": {
+                                "type": "text",
+                                "text": "\n".join(
+                                    f"report item {i}" for i in range(80)
+                                ),
+                            },
+                        },
+                        {
+                            "type": "diff",
+                            "path": "sample.rs",
+                            "oldText": "before edit\n",
+                            "newText": "after edit\n",
+                        },
+                    ],
+                },
+            },
+        )
+        chat.post("@operator", "sample ready")
     elif "ask permission" in text:
         emit(
             id="approval",

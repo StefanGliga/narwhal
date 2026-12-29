@@ -42,7 +42,7 @@ fn screen(ui: &mut Ui, session: &Session, width: u16, height: u16) -> Result<Str
 #[test]
 fn a_draft_and_its_attachment_follow_the_chat_across_navigation() -> Result<()> {
     let (root, mut session) = historical_session()?;
-    let mut ui = Ui::new(&session)?;
+    let mut ui = Ui::new(&session, false)?;
     let png = base64::Engine::decode(
         &base64::engine::general_purpose::STANDARD,
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDvZAQAAAABJRU5ErkJggg==",
@@ -73,7 +73,7 @@ fn a_draft_and_its_attachment_follow_the_chat_across_navigation() -> Result<()> 
 #[test]
 fn observing_a_dm_does_not_grant_posting_rights() -> Result<()> {
     let (_root, mut session) = historical_session()?;
-    let mut ui = Ui::new(&session)?;
+    let mut ui = Ui::new(&session, false)?;
     press(&mut ui, &mut session, KeyCode::BackTab)?;
     press(&mut ui, &mut session, KeyCode::Up)?;
     press(&mut ui, &mut session, KeyCode::Enter)?;
@@ -99,7 +99,7 @@ fn observing_a_dm_does_not_grant_posting_rights() -> Result<()> {
 #[test]
 fn arrows_scroll_with_an_empty_composer_and_edit_a_multiline_draft() -> Result<()> {
     let (_root, mut session) = historical_session()?;
-    let mut ui = Ui::new(&session)?;
+    let mut ui = Ui::new(&session, false)?;
     let message = format!("beginning {} end-marker", "wrapped text ".repeat(45));
     session.post(&Chat::common(), &message, &[])?;
     let tail = screen(&mut ui, &session, 52, 17)?;
@@ -130,7 +130,7 @@ fn scrollback_reaches_archived_messages_and_can_follow_the_tail_again() -> Resul
     for n in 0..96 {
         session.post(&Chat::common(), &format!("letter {n:03}"), &[])?;
     }
-    let mut ui = Ui::new(&session)?;
+    let mut ui = Ui::new(&session, false)?;
     let mut visible = screen(&mut ui, &session, 80, 26)?;
     assert!(visible.contains("letter 095"));
     for _ in 0..40 {
@@ -152,7 +152,7 @@ fn scrollback_reaches_archived_messages_and_can_follow_the_tail_again() -> Resul
 #[test]
 fn reading_history_stays_anchored_when_new_posts_arrive() -> Result<()> {
     let (_root, mut session) = historical_session()?;
-    let mut ui = Ui::new(&session)?;
+    let mut ui = Ui::new(&session, false)?;
     let chat = Chat::common();
     for n in 0..80 {
         session.post(&chat, &format!("dispatch {n:03}"), &[])?;

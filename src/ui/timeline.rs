@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use anyhow::Result;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use impartial_narwhal::{
@@ -26,8 +28,7 @@ const PAGE: u32 = 64;
 #[derive(Default)]
 pub(super) struct Timeline {
     offset: usize,
-    viewport: u16,
-    width: u16,
+    viewport: Rect,
     height: usize,
     count: u32,
     blocks: Vec<Block>,
@@ -37,6 +38,20 @@ pub(super) struct Timeline {
     older: bool,
     bar: Option<Scrollbar>,
     drag: Option<Drag>,
+    details: Details,
+    headers: Vec<(Rect, usize)>,
+}
+
+#[derive(Default)]
+struct Details {
+    expanded: bool,
+    exceptions: BTreeSet<ActivityId>,
+}
+
+impl Details {
+    fn expanded(&self, id: ActivityId) -> bool {
+        self.expanded != self.exceptions.contains(&id)
+    }
 }
 
 /// Exclusive upper bound for older pages, fixed until the user returns to the tail.
@@ -48,6 +63,7 @@ enum Snapshot {
 struct Block {
     paragraph: Paragraph<'static>,
     rows: usize,
+    toggle: Option<Activity>,
 }
 
 impl Block {
@@ -57,24 +73,53 @@ impl Block {
         text.push_line("");
         let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
         let rows = paragraph.line_count(width);
-        Self { paragraph, rows }
+        Self {
+            paragraph,
+            rows,
+            toggle: None,
+        }
     }
 }
 
 impl Timeline {
+    pub(super) fn new(expand_tool_results: bool) -> Self {
+        Self {
+            details: Details {
+                expanded: expand_tool_results,
+                ..Details::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn reset_view(&mut self) {
+        *self = Self {
+            details: std::mem::take(&mut self.details),
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn toggle_all(&mut self) -> bool {
+        self.details.expanded = !self.details.expanded;
+        self.details.exceptions.clear();
+        self.dirty = true;
+        self.details.expanded
+    }
+
     pub(super) fn changed(&mut self) {
         if !self.scrolled() {
             self.dirty = true;
         }
     }
+
     fn max_offset(&self) -> usize {
         (self.height + self.live.as_ref().map_or(0, |b| b.rows))
-            .saturating_sub(usize::from(self.viewport))
+            .saturating_sub(usize::from(self.viewport.height))
     }
 
     pub(super) fn scroll(&mut self, direction: Direction, step: Step) {
         self.drag = None;
-        let page = self.viewport.saturating_sub(2).max(1);
+        let page = self.viewport.height.saturating_sub(2).max(1);
         let rows = usize::from(step.rows(page));
         match direction {
             Direction::Up => {
@@ -100,8 +145,31 @@ impl Timeline {
     }
 
     pub(super) fn hide(&mut self) {
+        self.headers.clear();
         self.bar = None;
         if self.drag.take().is_some() && self.offset == 0 {
+            self.end();
+        }
+    }
+
+    fn toggle(&mut self, index: usize, row: u16) {
+        let top = self.max_offset().saturating_sub(self.offset);
+        let block = &mut self.blocks[index];
+        let Some(entry) = block.toggle.take() else {
+            return;
+        };
+        if !self.details.exceptions.insert(entry.id) {
+            self.details.exceptions.remove(&entry.id);
+        }
+        let old_rows = block.rows;
+        *block = activity(entry, self.viewport.width, &self.details);
+        self.height = self.height - old_rows + block.rows;
+        // Keep the clicked header in place unless it would leave the new
+        // content below the fold. In that case reveal up to half a screen.
+        let reveal = block.rows.min(usize::from(self.viewport.height / 2));
+        let shift = (usize::from(row) + reveal).saturating_sub(usize::from(self.viewport.height));
+        self.offset = self.max_offset().saturating_sub(top + shift);
+        if self.offset == 0 {
             self.end();
         }
     }
@@ -110,6 +178,11 @@ impl Timeline {
         use MouseEventKind::{Down, Drag, Up};
         match mouse.kind {
             Down(MouseButton::Left) => {
+                let pos = (mouse.column, mouse.row).into();
+                if let Some(&(rect, index)) = self.headers.iter().find(|(r, _)| r.contains(pos)) {
+                    self.toggle(index, rect.y - self.viewport.y);
+                    return true;
+                }
                 self.drag = self.bar.and_then(|bar| bar.grab(mouse.column, mouse.row));
             }
             Drag(MouseButton::Left) | Up(MouseButton::Left) => {}
@@ -137,6 +210,7 @@ impl Timeline {
         self.count = PAGE;
         self.dirty = true;
     }
+
     pub(super) fn scrolled(&self) -> bool {
         self.offset > 0 || self.drag.is_some()
     }
@@ -193,14 +267,13 @@ impl Timeline {
                 self.older = entries.len() == count as usize;
                 entries
                     .into_iter()
-                    .map(|entry| activity(entry, width))
+                    .map(|entry| activity(entry, width, &self.details))
                     .collect()
             }
         };
         let height = blocks.iter().map(|block| block.rows).sum::<usize>();
         self.blocks = blocks;
         self.height = height;
-        self.width = width;
         self.count = count;
         self.dirty = false;
         Ok(())
@@ -221,9 +294,21 @@ impl Timeline {
             self.hide();
             return Ok(());
         }
-        self.viewport = area.height;
-        if self.dirty || self.width != area.width {
+        self.headers.clear();
+        if self.dirty || self.viewport.width != area.width {
             self.load(session, view, area.width)?;
+        }
+        self.viewport = area;
+        if self.scrolled() {
+            if let Some(live) = &mut self.live {
+                live.rows = live.paragraph.line_count(area.width);
+            }
+            // Resizing or folding may make a frozen page fit. Resume from
+            // storage before marking the view read, including any new posts.
+            if self.drag.is_none() && self.max_offset() == 0 {
+                self.end();
+                self.load(session, view, area.width)?;
+            }
         }
         if !self.scrolled() {
             self.live = match view {
@@ -241,8 +326,6 @@ impl Timeline {
                 }
                 View::Chat(_) => None,
             };
-        } else if let Some(live) = &mut self.live {
-            live.rows = live.paragraph.line_count(area.width);
         }
         if self.blocks.is_empty() && self.live.is_none() {
             self.hide();
@@ -264,13 +347,18 @@ impl Timeline {
             );
             return Ok(());
         }
-        let rows = usize::from(self.viewport);
+        let rows = usize::from(self.viewport.height);
         let max = self.max_offset();
         self.offset = self.offset.min(max);
         let top = max - self.offset;
         self.bar = Scrollbar::draw(frame, bounds, max, self.offset);
         let mut y = 0;
-        for block in self.blocks.iter().chain(self.live.iter()) {
+        for (index, block) in self
+            .blocks
+            .iter_mut()
+            .chain(self.live.iter_mut())
+            .enumerate()
+        {
             let bottom = y + block.rows;
             if bottom > top && y < top + rows {
                 let start = y.max(top);
@@ -282,7 +370,11 @@ impl Timeline {
                     (end - start) as u16,
                 );
                 let scroll = u16::try_from(start - y).unwrap_or(u16::MAX);
-                frame.render_widget(block.paragraph.clone().scroll((scroll, 0)), rect);
+                if scroll == 0 && block.toggle.is_some() {
+                    self.headers.push((Rect { height: 1, ..rect }, index));
+                }
+                block.paragraph = std::mem::take(&mut block.paragraph).scroll((scroll, 0));
+                frame.render_widget(&block.paragraph, rect);
             }
             y = bottom;
         }
@@ -290,7 +382,28 @@ impl Timeline {
     }
 }
 
-fn activity(entry: Activity, width: u16) -> Block {
+// Stored activity labels are shared by the Codex and ACP adapters, including
+// sessions written before folding was introduced.
+fn detail_summary(entry: &Activity) -> Option<String> {
+    let first = entry.body.lines().next().unwrap_or_default();
+    let summary = match entry.label.as_str() {
+        "Edit" | "Edit result" => first,
+        "Tool" => first.split_once(" {").map_or(first, |(name, _)| name),
+        "Output" if first.contains(" · exit ") => first,
+        "Output" | "Result" | "Tool permission" | "Apply file changes" => {
+            let count = entry.body.lines().count();
+            return Some(if count == 1 {
+                "1 line".into()
+            } else {
+                format!("{count} lines")
+            });
+        }
+        _ => return None,
+    };
+    Some(plain(summary))
+}
+
+fn activity(entry: Activity, width: u16, details: &Details) -> Block {
     let label = entry.label.as_str();
     let color = match label {
         "Incoming" => ACCENT,
@@ -299,10 +412,23 @@ fn activity(entry: Activity, width: u16) -> Block {
         "Assistant" => Color::Indexed(111),
         _ => QUIET,
     };
-    let header = Line::from(vec![
+    let mut header = Line::from(vec![
         plain(label).fg(color).bold(),
         format!("   {}", timestamp(entry.created, "%T")).fg(QUIET),
     ]);
+    let summary = detail_summary(&entry);
+    if let Some(summary) = &summary {
+        if !details.expanded(entry.id) {
+            header.spans.insert(0, "▸ ".fg(ACCENT));
+            header.push_span(format!("   {summary}"));
+            return Block {
+                paragraph: Paragraph::new(header),
+                rows: 1,
+                toggle: Some(entry),
+            };
+        }
+        header.spans.insert(0, "▾ ".fg(ACCENT));
+    }
     let text = match label {
         "Assistant" | "Plan" => markdown(&entry.body, width),
         "Edit" => Text::from(
@@ -320,7 +446,9 @@ fn activity(entry: Activity, width: u16) -> Block {
         ),
         _ => Text::raw(plain(&entry.body)),
     };
-    Block::new(width, header, text)
+    let mut block = Block::new(width, header, text);
+    block.toggle = summary.map(|_| entry);
+    block
 }
 
 fn markdown(source: &str, width: u16) -> Text<'static> {

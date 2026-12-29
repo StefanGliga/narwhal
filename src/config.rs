@@ -15,6 +15,8 @@ pub struct Config {
     pub human: Handle,
     pub agents: Vec<Agent>,
     #[serde(default)]
+    pub expand_tool_results: bool,
+    #[serde(default)]
     pub yolo: bool,
     #[serde(default)]
     pub permissions: BTreeMap<Handle, Permissions>,

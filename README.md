@@ -82,6 +82,8 @@ Coordinate large edits explicitly and review changes with Git.
 | F2 | Review the next permission request or question |
 | Ctrl+Y / Ctrl+N in review | Approve the displayed scope / deny |
 | F3 | Show status, pending work and uncertain deliveries |
+| Click ▸ / ▾ in private activity | Expand or collapse one tool entry or file edit |
+| F4 | Expand or collapse all tool details for this run |
 | Ctrl+C | Interrupt the agent in its DM or activity view, otherwise interrupt all |
 | Ctrl+Q | Exit, with confirmation while agents are working |
 
@@ -127,6 +129,7 @@ Linux). Narwhal does not search the target checkout for its own configuration.
 ```toml
 human = "@me"
 yolo = false
+expand_tool_results = false
 
 [[agents]]
 name = "@astra"
@@ -145,6 +148,12 @@ instructions = "Look for interactions with other parts of the project."
 A handle identifies a participant independently of the model. You can attach two
 copies of the same model. Antigravity ACP takes a model family and a separate
 thinking level. The combined IDs printed by `agy models` may differ.
+
+Tool results, tool arguments and file edits start collapsed in private activity.
+Set `expand_tool_results = true` above the first TOML table to open them by
+default, including when resuming. Individual clicks survive switching views.
+F4 resets those choices. The full record stays in the session database and
+F2 always shows the complete approval request.
 
 ### Permissions
 
