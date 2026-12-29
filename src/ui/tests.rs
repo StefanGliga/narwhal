@@ -114,3 +114,37 @@ fn scrollback_reaches_archived_messages_and_can_follow_the_tail_again() -> Resul
     assert!(screen(&mut ui, &session, 80, 26)?.contains("letter 095"));
     Ok(())
 }
+
+#[test]
+fn reading_history_stays_anchored_when_new_posts_arrive() -> Result<()> {
+    let (_root, mut session) = historical_session()?;
+    let mut ui = Ui::new(&session)?;
+    let chat = Chat::common();
+    for n in 0..80 {
+        session.post(&chat, &format!("dispatch {n:03}"), &[])?;
+    }
+    screen(&mut ui, &session, 89, 24)?;
+    press(&mut ui, &mut session, KeyCode::PageUp)?;
+    let visible = |ui: &mut Ui, session: &Session| -> Result<Vec<_>> {
+        Ok(screen(ui, session, 89, 24)?
+            .lines()
+            .filter_map(|row| {
+                row.split_once("dispatch ")
+                    .map(|(_, n)| n.trim().to_owned())
+            })
+            .collect())
+    };
+    let before = visible(&mut ui, &session)?;
+    assert!(!before.is_empty());
+    for n in 80..100 {
+        let id = session.post(&chat, &format!("dispatch {n:03}"), &[])?;
+        ui.update(&session, Update::Posted(chat.clone(), id))?;
+    }
+    assert_eq!(before, visible(&mut ui, &session)?);
+    ui.key(
+        &mut session,
+        KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL),
+    )?;
+    assert!(screen(&mut ui, &session, 89, 24)?.contains("dispatch 099"));
+    Ok(())
+}

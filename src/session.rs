@@ -76,6 +76,7 @@ pub enum Update {
     Posted(Chat, MessageId),
     Created(Channel),
     Agent(Handle),
+    Streaming(Handle),
     Attention(Handle, String),
 }
 
@@ -393,11 +394,11 @@ impl Session {
                 }
             }
             Event::Delta(label, text) => {
-                if self.agents[&name]
+                let changed_label = self.agents[&name]
                     .streaming
                     .as_ref()
-                    .is_some_and(|(old, _)| old != &label)
-                {
+                    .is_some_and(|(old, _)| old != &label);
+                if changed_label {
                     self.flush(&name)?;
                 }
                 let agent = self.agents.get_mut(&name).context("missing agent")?;
@@ -406,6 +407,9 @@ impl Session {
                     .get_or_insert_with(|| (label, String::new()))
                     .1
                     .push_str(&text);
+                if !changed_label {
+                    return Ok(Update::Streaming(name));
+                }
             }
             Event::Flush => {}
             Event::Usage(usage) => {

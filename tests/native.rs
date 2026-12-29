@@ -70,7 +70,7 @@ async fn finish(session: Session, result: Result<()>) -> Result<()> {
     if result.is_err() {
         for (name, agent) in session.agents() {
             eprintln!("{name} {:?}", agent.status);
-            for entry in session.store().activity(name, 12)? {
+            for entry in session.store().activity(name, None, 12)? {
                 eprintln!(
                     "{}: {}",
                     entry.label,
@@ -177,7 +177,7 @@ async fn native_coding() -> Result<()> {
             contents == b"orbital\n",
             "wrong stored contents: {contents:?}"
         );
-        let log = session.store().activity(&"@neon".parse()?, 100)?;
+        let log = session.store().activity(&"@neon".parse()?, None, 100)?;
         ensure!(
             log.iter()
                 .any(|entry| entry.label == "Tool" && entry.body.contains("wc -c check.txt")),

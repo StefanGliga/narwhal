@@ -237,6 +237,7 @@ impl Ui {
                 self.nav = navigation(session)?;
                 self.info = Some(format!("New group  {channel}"));
             }
+            Update::Streaming(_) => {}
             Update::Agent(name) => {
                 if self.current == View::Agent(name) {
                     self.timeline.changed();
@@ -472,7 +473,10 @@ pub async fn run(session: &mut Session) -> Result<()> {
                 None=>break,
                 _=>{}
             },
-            update=session.next_update()=>ui.update(session,update?)?,
+            update=session.next_update()=>match update? {
+                Update::Streaming(name) if ui.current!=View::Agent(name.clone())=>continue,
+                change=>ui.update(session,change)?,
+            },
             _=redraw.tick(), if dirty => {
                 let mut result=Ok(());
                 terminal.draw(|frame| result=ui.draw(frame,session))?;

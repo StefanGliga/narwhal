@@ -42,8 +42,12 @@ pub struct Posted {
     pub recipients: Vec<Handle>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActivityId(pub i64);
+
 #[derive(Debug)]
 pub struct Activity {
+    pub id: ActivityId,
     pub label: String,
     pub body: String,
     pub created: i64,
@@ -554,18 +558,27 @@ impl Store {
         Ok(())
     }
 
-    pub fn activity(&self, name: &Handle, limit: u32) -> Result<Vec<Activity>> {
+    pub fn activity(
+        &self,
+        name: &Handle,
+        before: Option<ActivityId>,
+        limit: u32,
+    ) -> Result<Vec<Activity>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT label, body, created FROM activity WHERE agent=? ORDER BY id DESC LIMIT ?",
+            "SELECT label, body, created, id FROM activity WHERE agent=? AND id<? ORDER BY id DESC LIMIT ?",
         )?;
         let mut result = stmt
-            .query_map(params![name.to_string(), limit], |r| {
-                Ok(Activity {
-                    label: r.get(0)?,
-                    body: r.get(1)?,
-                    created: r.get(2)?,
-                })
-            })?
+            .query_map(
+                params![name.to_string(), before.map_or(i64::MAX, |id| id.0), limit],
+                |r| {
+                    Ok(Activity {
+                        id: ActivityId(r.get(3)?),
+                        label: r.get(0)?,
+                        body: r.get(1)?,
+                        created: r.get(2)?,
+                    })
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         result.reverse();
         Ok(result)

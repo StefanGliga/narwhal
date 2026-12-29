@@ -1,5 +1,9 @@
 use anyhow::Result;
-use impartial_narwhal::{session::Session, store::Activity};
+use impartial_narwhal::{
+    chat::MessageId,
+    session::Session,
+    store::{Activity, ActivityId},
+};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -22,8 +26,16 @@ pub(super) struct Timeline {
     height: usize,
     count: u32,
     blocks: Vec<Block>,
+    live: Option<Block>,
+    snapshot: Option<Snapshot>,
     dirty: bool,
     older: bool,
+}
+
+/// Exclusive upper bound for older pages, fixed until the user returns to the tail.
+enum Snapshot {
+    Messages(MessageId),
+    Activity(ActivityId),
 }
 
 struct Block {
@@ -44,7 +56,9 @@ impl Block {
 
 impl Timeline {
     pub(super) fn changed(&mut self) {
-        self.dirty = true;
+        if !self.scrolled() {
+            self.dirty = true;
+        }
     }
     pub(super) fn page_up(&mut self) {
         self.offset += self.page;
@@ -54,14 +68,16 @@ impl Timeline {
         }
     }
     pub(super) fn page_down(&mut self) {
-        self.offset = self.offset.saturating_sub(self.page);
+        if self.offset <= self.page {
+            self.end();
+        } else {
+            self.offset -= self.page;
+        }
     }
     pub(super) fn end(&mut self) {
         self.offset = 0;
-        if self.count > PAGE {
-            self.count = PAGE;
-            self.dirty = true;
-        }
+        self.count = PAGE;
+        self.dirty = true;
     }
     pub(super) fn scrolled(&self) -> bool {
         self.offset > 0
@@ -72,7 +88,14 @@ impl Timeline {
         let store = session.store();
         let blocks: Vec<_> = match view {
             View::Chat(chat) => {
-                let messages = store.history(chat, None, count)?;
+                let before = match self.snapshot {
+                    Some(Snapshot::Messages(id)) if self.scrolled() => Some(id),
+                    _ => None,
+                };
+                let messages = store.history(chat, before, count)?;
+                self.snapshot = messages
+                    .last()
+                    .map(|m| Snapshot::Messages(MessageId(m.id.0 + 1)));
                 self.older = messages.len() == count as usize;
                 let directory = store.directory();
                 messages
@@ -101,7 +124,14 @@ impl Timeline {
                     .collect()
             }
             View::Agent(name) => {
-                let entries = store.activity(name, count)?;
+                let before = match self.snapshot {
+                    Some(Snapshot::Activity(id)) if self.scrolled() => Some(id),
+                    _ => None,
+                };
+                let entries = store.activity(name, before, count)?;
+                self.snapshot = entries
+                    .last()
+                    .map(|a| Snapshot::Activity(ActivityId(a.id.0 + 1)));
                 self.older = entries.len() == count as usize;
                 entries
                     .into_iter()
@@ -110,9 +140,6 @@ impl Timeline {
             }
         };
         let height = blocks.iter().map(|block| block.rows).sum::<usize>();
-        if self.offset > 0 && self.count == count && self.width == width {
-            self.offset += height.saturating_sub(self.height);
-        }
         self.blocks = blocks;
         self.height = height;
         self.width = width;
@@ -134,20 +161,26 @@ impl Timeline {
         if self.dirty || self.width != area.width {
             self.load(session, view, area.width)?;
         }
-        let live = match view {
-            View::Agent(name) => session.agents()[name]
-                .streaming
-                .as_ref()
-                .map(|(label, text)| {
-                    Block::new(
-                        area.width,
-                        Line::from(format!("{label}  …").fg(ACCENT)),
-                        Text::raw(plain(text)),
-                    )
-                }),
-            View::Chat(_) => None,
-        };
-        if self.blocks.is_empty() && live.is_none() {
+        if !self.scrolled() {
+            self.live = match view {
+                View::Agent(name) => {
+                    session.agents()[name]
+                        .streaming
+                        .as_ref()
+                        .map(|(label, text)| {
+                            Block::new(
+                                area.width,
+                                Line::from(format!("{label}  …").fg(ACCENT)),
+                                Text::raw(plain(text)),
+                            )
+                        })
+                }
+                View::Chat(_) => None,
+            };
+        } else if let Some(live) = &mut self.live {
+            live.rows = live.paragraph.line_count(area.width);
+        }
+        if self.blocks.is_empty() && self.live.is_none() {
             let placeholder = match view {
                 View::Agent(_) => "Private activity will appear here.",
                 View::Chat(_) if !view.writable(session) => {
@@ -168,11 +201,11 @@ impl Timeline {
         }
         let rows = usize::from(area.height);
         self.page = rows.saturating_sub(2).max(1);
-        let total = self.height + live.as_ref().map_or(0, |b| b.rows);
+        let total = self.height + self.live.as_ref().map_or(0, |b| b.rows);
         self.offset = self.offset.min(total.saturating_sub(rows));
         let top = total.saturating_sub(self.offset + rows);
         let mut y = 0;
-        for block in self.blocks.iter().chain(live.iter()) {
+        for block in self.blocks.iter().chain(self.live.iter()) {
             let bottom = y + block.rows;
             if bottom > top && y < top + rows {
                 let start = y.max(top);
