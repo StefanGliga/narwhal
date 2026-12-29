@@ -10,7 +10,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use uuid::Uuid;
 
 use crate::{
-    chat::{Channel, Chat, Directory, Handle, Message, MessageId},
+    chat::{Channel, Chat, Directory, Handle, Message, MessageId, Outcome},
     config::{Agent, Config},
 };
 
@@ -327,14 +327,6 @@ impl Store {
         )?)
     }
 
-    pub fn bind_native(&self, name: &Handle, id: &str) -> Result<()> {
-        let count = self.db.execute(
-            "UPDATE agents SET native_id = ?1 WHERE name = ?2 AND (native_id IS NULL OR native_id = ?1)",
-            [id, &name.to_string()])?;
-        ensure!(count == 1, "unexpected native session for {name}");
-        Ok(())
-    }
-
     pub fn post(
         &mut self,
         sender: &Handle,
@@ -450,22 +442,40 @@ impl Store {
         Ok(result)
     }
 
-    pub fn dispatch(&self, name: &Handle, id: MessageId) -> Result<()> {
-        let updated = self.db.execute(
+    /// Codex allocates an ID for an empty thread but doesn't persist a resumable
+    /// conversation until the first input. Bind it atomically with that delivery.
+    pub fn dispatch(&mut self, name: &Handle, id: MessageId, native: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let bound = tx.execute(
+            "UPDATE agents SET native_id=?1 WHERE name=?2 AND (native_id IS NULL OR native_id=?1)",
+            [native, &name.to_string()],
+        )?;
+        ensure!(bound == 1, "unexpected native session for {name}");
+        let updated = tx.execute(
             "UPDATE deliveries SET state='running' WHERE recipient=? AND message=? AND state='pending'",
             params![name.to_string(),id.0])?;
         ensure!(updated == 1, "message {} not pending for {name}", id.0);
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn complete(&mut self, name: &Handle, id: MessageId) -> Result<()> {
+    pub fn finish(&mut self, name: &Handle, id: MessageId, outcome: &Outcome) -> Result<()> {
+        let state = match outcome {
+            Outcome::Completed => "done",
+            Outcome::Cancelled => "cancelled",
+            Outcome::Failed(_) => "uncertain",
+        };
         let tx = self.db.transaction()?;
-        tx.execute("UPDATE deliveries SET state='done' WHERE recipient=? AND message=? AND state='running'",
-            params![name.to_string(),id.0])?;
-        tx.execute(
-            "UPDATE agents SET introduced=1 WHERE name=?",
-            [name.to_string()],
+        let changed = tx.execute(
+            "UPDATE deliveries SET state=? WHERE recipient=? AND message=? AND state='running'",
+            params![state, name.to_string(), id.0],
         )?;
+        if changed != 0 && matches!(outcome, Outcome::Completed) {
+            tx.execute(
+                "UPDATE agents SET introduced=1 WHERE name=?",
+                [name.to_string()],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

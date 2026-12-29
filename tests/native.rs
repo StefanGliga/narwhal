@@ -1,0 +1,247 @@
+//! Explicitly opt in: this suite uses your authenticated coding clients and quota.
+
+use std::{path::Path, process::Command, time::Duration};
+
+use anyhow::{Result, ensure};
+use impartial_narwhal::{
+    chat::{Chat, Handle},
+    config::Config,
+    session::{Session, Status, Update},
+    store::Store,
+};
+use tokio::time::timeout;
+
+fn open(store: Store) -> Result<Session> {
+    Session::open(store, env!("CARGO_BIN_EXE_narwhal").into())
+}
+
+fn start(root: &Path) -> Result<Session> {
+    let workspace = root.join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let status = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&workspace)
+        .status()?;
+    ensure!(status.success(), "git init failed");
+    let mut config: Config = toml::from_str(include_str!("../config.example.toml"))?;
+    for agent in &mut config.agents {
+        agent.effort = Some("low".into());
+    }
+    open(Store::create(&root.join("state"), &workspace, config)?)
+}
+
+async fn settle(session: &mut Session) -> Result<()> {
+    timeout(Duration::from_secs(150), async {
+        loop {
+            if let Some((name, request)) = session.requests().front() {
+                anyhow::bail!(
+                    "approval needed from {name}: {}\n{}",
+                    request.title,
+                    request.details
+                );
+            }
+            for (name, agent) in session.agents() {
+                if let Status::Offline(reason) = &agent.status {
+                    anyhow::bail!("{name} offline: {reason}");
+                }
+                ensure!(
+                    agent.uncertain.is_empty(),
+                    "{name} did not complete delivery"
+                );
+            }
+            if session.agents().values().all(|agent| agent.status.idle()) {
+                return Ok(());
+            }
+            match session.next_update().await? {
+                Update::Attention(name, message) => eprintln!("{name}: {message}"),
+                Update::Posted(chat, id) => eprintln!("message {} in {chat}", id.0),
+                _ => {}
+            }
+        }
+    })
+    .await?
+}
+
+async fn finish(session: Session, result: Result<()>) -> Result<()> {
+    if result.is_err() {
+        for (name, agent) in session.agents() {
+            eprintln!("{name} {:?}", agent.status);
+            for entry in session.store().activity(name, 12)? {
+                eprintln!(
+                    "{}: {}",
+                    entry.label,
+                    entry.body.chars().take(700).collect::<String>()
+                );
+            }
+        }
+    }
+    session.shutdown().await?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "uses live Codex and Antigravity accounts"]
+async fn native_dm_relay() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session = start(root.path())?;
+    let human: Handle = "@user".parse()?;
+    let astra: Handle = "@astra".parse()?;
+    let neon: Handle = "@neon".parse()?;
+    let initial = Chat::direct(human.clone(), astra.clone())?;
+    let hop = Chat::direct(astra.clone(), neon.clone())?;
+    let reply = Chat::direct(neon.clone(), human.clone())?;
+    let result = async {
+        let instruction = concat!(
+            "This is a disposable chat transport check. Do not inspect or edit files. ",
+            "Use Narwhal send_message exactly once to @neon with this text: ",
+            "“Relay check. Send exactly one DM via Narwhal send_message to @user ",
+            "containing only 'harbor-731', then stop. Do not inspect files or reply to me.” ",
+            "End your own turn silently after sending."
+        );
+        session.post(&initial, instruction, &[])?;
+        settle(&mut session).await?;
+        let messages = session.store().history(&hop, None, 5)?;
+        ensure!(
+            messages.len() == 1 && messages[0].from == astra,
+            "missing or misattributed handoff"
+        );
+        let messages = session.store().history(&reply, None, 5)?;
+        ensure!(
+            messages.len() == 1
+                && messages[0].from == neon
+                && messages[0].message.trim() == "harbor-731",
+            "unexpected relay result: {messages:?}"
+        );
+        ensure!(
+            session
+                .store()
+                .history(&Chat::common(), None, 1)?
+                .is_empty(),
+            "private activity reached the common chat"
+        );
+        Ok(())
+    }
+    .await;
+    finish(session, result).await?;
+
+    let mut session = open(Store::resume(
+        &root.path().join("state"),
+        &root.path().join("workspace"),
+        "latest",
+    )?)?;
+    let result = async {
+        session.post(&Chat::common(),concat!(
+            "Second transport check, for both agents. Each of you should now send one DM to @user ",
+            "containing only the code word relayed in the preceding test, then end silently. ",
+            "Do not inspect files or call read_history. Use your own session memory."
+        ),&[])?;
+        settle(&mut session).await?;
+        for (chat, agent) in [(&initial, &astra), (&reply, &neon)] {
+            let messages = session.store().history(chat, None, 5)?;
+            ensure!(
+                messages.len() == 2
+                    && &messages[1].from == agent
+                    && messages[1].message.trim() == "harbor-731",
+                "unexpected response after resume: {messages:?}"
+            );
+        }
+        Ok(())
+    }
+    .await;
+    finish(session, result).await
+}
+
+#[tokio::test]
+#[ignore = "uses live native tools in a temporary Git repository"]
+async fn native_coding() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session = start(root.path())?;
+    let chat = Chat::direct("@user".parse()?, "@neon".parse()?)?;
+    let challenge = uuid::Uuid::now_v7().simple().to_string();
+    std::fs::write(root.path().join("workspace/challenge.txt"), &challenge)?;
+    let result = async {
+        session.post(&chat,concat!(
+            "This is a disposable coding harness check in a fresh Git checkout. Use your native ",
+            "file editing tool to create check.txt here containing exactly one line, 'orbital', ",
+            "with a final newline. Use your shell tool to run exactly this command here: ",
+            "wc -c check.txt && cat challenge.txt. Use Narwhal send_message to send one DM ",
+            "to @user containing ONLY the contents of challenge.txt, then stop."
+        ),&[])?;
+        settle(&mut session).await?;
+        let contents = std::fs::read(root.path().join("workspace/check.txt"))?;
+        ensure!(
+            contents == b"orbital\n",
+            "wrong stored contents: {contents:?}"
+        );
+        let log = session.store().activity(&"@neon".parse()?, 100)?;
+        ensure!(
+            log.iter()
+                .any(|entry| entry.label == "Tool" && entry.body.contains("wc -c check.txt")),
+            "activity missing the requested command"
+        );
+        let messages = session.store().history(&chat, None, 2)?;
+        ensure!(
+            messages.len() == 2 && messages[1].message.trim() == challenge,
+            "unexpected reply: {messages:?}"
+        );
+        Ok(())
+    }
+    .await;
+    finish(session, result).await
+}
+
+#[tokio::test]
+#[ignore = "uses live native agents and steers their active turns"]
+async fn native_steering() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session = start(root.path())?;
+    let user: Handle = "@user".parse()?;
+    let result = async {
+        session.post(&Chat::common(), concat!(
+            "Live interaction check for both agents. Each agent must independently send ",
+            "one DM containing only 'ready' to @user using Narwhal send_message, then ",
+            "run the shell command sleep 5 once, then act on any new instructions. ",
+            "No other initial action. Do not post in #common."
+        ),&[])?;
+        let mut steered = std::collections::BTreeSet::new();
+        timeout(Duration::from_secs(120),async {
+            while steered.len() < 2 {
+                if let Update::Posted(Chat::Direct(pair),_) = session.next_update().await?
+                    && let Some(agent) = pair.other(&user)
+                    && steered.insert(agent.clone()) {
+                        ensure!(session.agents()[agent].status.busy(),"{agent} already idle");
+                        session.post(&Chat::Direct(pair),
+                            "Steering check. Send exactly one DM to @user containing only 'received', then stop.",&[])?;
+                }
+                ensure!(session.requests().is_empty(),"unexpected permission request");
+            }
+            anyhow::Ok(())
+        }).await??;
+        settle(&mut session).await?;
+        for agent in steered {
+            let chat = Chat::direct(agent.clone(),user.clone())?;
+            let history=session.store().history(&chat,None,10)?;
+            let replies=history.iter().filter(|message|message.from == agent)
+                .map(|message|message.message.trim()).collect::<Vec<_>>();
+            ensure!(replies==["ready","received"],"unexpected replies from {agent}: {replies:?}");
+        }
+        Ok(())
+    }.await;
+    finish(session, result).await
+}
+
+#[tokio::test]
+#[ignore = "starts installed native agents, without sending a model prompt"]
+async fn reopening_unused_sessions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session = start(root.path())?;
+    let result = settle(&mut session).await;
+    finish(session, result).await?;
+    let mut session = open(Store::resume(
+        &root.path().join("state"),
+        &root.path().join("workspace"),
+        "latest",
+    )?)?;
+    let result = settle(&mut session).await;
+    finish(session, result).await
+}

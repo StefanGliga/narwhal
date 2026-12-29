@@ -1,0 +1,409 @@
+//! One owner for chat mutations, runtime state and delivery acknowledgements.
+//! Runtime and MCP tasks never wait for each other to finish a turn.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::PathBuf,
+};
+
+use anyhow::{Context, Result, ensure};
+use tokio::task::JoinHandle;
+use tokio_stream::{StreamExt, StreamMap, StreamNotifyClose, wrappers::UnboundedReceiverStream};
+
+use crate::{
+    chat::{Channel, Chat, Handle, MessageId, Outcome},
+    config::Agent,
+    mcp::Change,
+    runtime::{Delivery, Event, Input, Launch, Request, Runtime, Usage},
+    store::{Image, Posted, Store},
+};
+
+pub struct Session {
+    store: Store,
+    executable: PathBuf,
+    agents: BTreeMap<Handle, LiveAgent>,
+    streams: StreamMap<Handle, StreamNotifyClose<UnboundedReceiverStream<Event>>>,
+    requests: VecDeque<(Handle, Request)>,
+    retiring: Vec<JoinHandle<()>>,
+}
+
+pub struct LiveAgent {
+    runtime: Runtime,
+    introduction: Option<String>,
+    pub status: Status,
+    pub models: Vec<String>,
+    pub usage: Usage,
+    pub streaming: Option<(&'static str, String)>,
+    pub uncertain: Vec<MessageId>,
+}
+
+#[derive(Debug)]
+pub enum Status {
+    Connecting,
+    Online { native_id: String, work: Work },
+    Offline(String),
+}
+
+#[derive(Debug)]
+pub enum Work {
+    Accepting(BTreeSet<MessageId>),
+    Stopping(BTreeSet<MessageId>),
+}
+
+impl Status {
+    pub fn idle(&self) -> bool {
+        matches!(self,Self::Online{work: Work::Accepting(ids),..} if ids.is_empty())
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Online { .. }) && !self.idle()
+    }
+
+    fn finished(&mut self, id: MessageId) {
+        if let Self::Online { work, .. } = self {
+            let (Work::Accepting(ids) | Work::Stopping(ids)) = work;
+            ids.remove(&id);
+            if ids.is_empty() {
+                *work = Work::Accepting(BTreeSet::new());
+            }
+        }
+    }
+}
+
+pub enum Update {
+    Posted(Chat, MessageId),
+    Created(Channel),
+    Agent(Handle),
+    Attention(Handle, String),
+}
+
+impl Session {
+    pub fn open(store: Store, executable: PathBuf) -> Result<Self> {
+        let names: Vec<_> = store.directory().agents.keys().cloned().collect();
+        let mut session = Self {
+            store,
+            executable,
+            agents: BTreeMap::new(),
+            streams: StreamMap::new(),
+            requests: VecDeque::new(),
+            retiring: Vec::new(),
+        };
+        for name in names {
+            session.start(&name)?;
+        }
+        Ok(session)
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+    pub fn agents(&self) -> &BTreeMap<Handle, LiveAgent> {
+        &self.agents
+    }
+    pub fn requests(&self) -> &VecDeque<(Handle, Request)> {
+        &self.requests
+    }
+
+    pub fn respond(&mut self, answer: impl FnOnce(&Request) -> Result<()>) -> Result<()> {
+        let (_, request) = self.requests.front().context("no pending requests")?;
+        answer(request)?;
+        self.requests.pop_front();
+        Ok(())
+    }
+
+    fn start(&mut self, name: &Handle) -> Result<()> {
+        let directory = self.store.directory();
+        let agent = directory
+            .agents
+            .get(name)
+            .context("agent not attached")?
+            .clone();
+        let native = self.store.native(name)?;
+        let introduction = (!native.introduced).then(|| directory.introduction(&agent));
+        let uncertain = self.store.uncertain(name)?;
+        let (runtime, stream) = Runtime::start(Launch {
+            agent,
+            native,
+            workspace: self.store.workspace.clone(),
+            executable: self.executable.clone(),
+        });
+        self.agents.insert(
+            name.clone(),
+            LiveAgent {
+                runtime,
+                introduction,
+                uncertain,
+                status: Status::Connecting,
+                models: Vec::new(),
+                usage: Usage::default(),
+                streaming: None,
+            },
+        );
+        self.streams
+            .insert(name.clone(), StreamNotifyClose::new(stream));
+        Ok(())
+    }
+
+    fn retire(&mut self, name: &Handle) -> Result<()> {
+        self.flush(name)?;
+        self.streams.remove(name);
+        self.requests.retain(|(agent, _)| agent != name);
+        let agent = self.agents.remove(name).context("agent not attached")?;
+        self.retiring.retain(|task| !task.is_finished());
+        self.retiring.push(agent.runtime.stop());
+        Ok(())
+    }
+
+    fn check_idle(&self, name: &Handle) -> Result<()> {
+        let agent = self.agents.get(name).context("unknown agent")?;
+        ensure!(!agent.status.busy(), "interrupt {name} first");
+        Ok(())
+    }
+
+    pub fn restart(&mut self, name: &Handle) -> Result<()> {
+        self.check_idle(name)?;
+        self.retire(name)?;
+        self.start(name)
+    }
+
+    pub fn set_model(
+        &mut self,
+        name: &Handle,
+        model: String,
+        effort: Option<String>,
+    ) -> Result<()> {
+        self.check_idle(name)?;
+        self.store.set_model(name, model, effort)?;
+        self.retire(name)?;
+        self.start(name)
+    }
+
+    pub fn add(&mut self, agent: Agent) -> Result<()> {
+        let name = agent.name.clone();
+        self.store.add_agent(agent)?;
+        self.start(&name)
+    }
+
+    pub fn attach(&mut self, name: &Handle) -> Result<()> {
+        self.store.attach(name)?;
+        self.start(name)
+    }
+
+    pub fn detach(&mut self, name: &Handle) -> Result<()> {
+        self.check_idle(name)?;
+        self.store.detach(name)?;
+        self.retire(name)
+    }
+
+    pub fn create_group(&mut self, channel: Channel, members: BTreeSet<Handle>) -> Result<()> {
+        self.store
+            .create_group(&self.store.directory().human.clone(), channel, members)
+    }
+
+    pub fn post(&mut self, chat: &Chat, body: &str, images: &[Image]) -> Result<MessageId> {
+        let sender = self.store.directory().human.clone();
+        let posted = self.store.post(&sender, chat, body, images)?;
+        self.wake(&posted)?;
+        Ok(posted.id)
+    }
+
+    fn wake(&mut self, posted: &Posted) -> Result<()> {
+        for recipient in &posted.recipients {
+            self.deliver_pending(recipient)?;
+        }
+        Ok(())
+    }
+
+    fn deliver_pending(&mut self, name: &Handle) -> Result<()> {
+        let agent = self.agents.get_mut(name).context("agent not attached")?;
+        let Status::Online {
+            native_id,
+            work: Work::Accepting(active),
+        } = &mut agent.status
+        else {
+            return Ok(());
+        };
+        for message in self.store.pending(name)? {
+            let id = message.id;
+            let text = message.input(agent.introduction.as_deref())?;
+            let images = self.store.images(id)?;
+            self.store.dispatch(name, id, native_id)?;
+            if agent
+                .runtime
+                .commands
+                .send(Input::Deliver(Delivery { id, text, images }))
+                .is_err()
+            {
+                self.store.disconnected(name)?;
+                break;
+            }
+            agent.introduction = None;
+            active.insert(id);
+            self.store.record(
+                name,
+                "Incoming",
+                &format!(
+                    "#{}  {} → {}\n{}",
+                    id.0, message.from, message.to, message.message
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn retry(&mut self, name: &Handle, id: MessageId) -> Result<()> {
+        let agent = self.agents.get_mut(name).context("agent not attached")?;
+        self.store.retry(name, id)?;
+        agent.uncertain.retain(|message| *message != id);
+        if matches!(agent.status, Status::Offline(_)) {
+            self.restart(name)
+        } else {
+            self.deliver_pending(name)
+        }
+    }
+
+    pub fn interrupt(&mut self, name: &Handle) -> Result<()> {
+        let agent = self.agents.get_mut(name).context("agent not attached")?;
+        self.store.interrupt(name)?;
+        if let Status::Online { work, .. } = &mut agent.status
+            && let Work::Accepting(ids) = work
+            && !ids.is_empty()
+        {
+            let _ = agent.runtime.commands.send(Input::Interrupt);
+            *work = Work::Stopping(std::mem::take(ids));
+        }
+        self.requests.retain(|(who, request)| {
+            if who == name {
+                let _ = request.deny();
+                false
+            } else {
+                true
+            }
+        });
+        Ok(())
+    }
+
+    pub fn stop_all(&mut self) -> Result<()> {
+        for name in self.agents.keys().cloned().collect::<Vec<_>>() {
+            self.interrupt(&name)?;
+        }
+        Ok(())
+    }
+
+    pub async fn shutdown(mut self) -> Result<()> {
+        for name in self.agents.keys().cloned().collect::<Vec<_>>() {
+            self.store.disconnected(&name)?;
+            self.retire(&name)?;
+        }
+        for task in self.retiring {
+            task.await?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, name: &Handle) -> Result<()> {
+        if let Some((label, body)) = self.agents.get_mut(name).and_then(|a| a.streaming.take()) {
+            self.store.record(name, label, &body)?;
+        }
+        Ok(())
+    }
+
+    pub async fn next_update(&mut self) -> Result<Update> {
+        loop {
+            let Some((name, event)) = self.streams.next().await else {
+                return std::future::pending().await;
+            };
+            let event = match event {
+                Some(event) => event,
+                None if matches!(self.agents[&name].status, Status::Offline(_)) => continue,
+                None => Event::Offline("agent task ended".into()),
+            };
+            return self.apply(name, event);
+        }
+    }
+
+    fn apply(&mut self, name: Handle, event: Event) -> Result<Update> {
+        if !matches!(event, Event::Delta(..) | Event::Usage(_)) {
+            self.flush(&name)?;
+        }
+        match event {
+            Event::Tool(call) => match call.resolve(&name, &mut self.store) {
+                Some(Change::Posted(chat, posted)) => {
+                    self.wake(&posted)?;
+                    return Ok(Update::Posted(chat, posted.id));
+                }
+                Some(Change::Created(channel)) => return Ok(Update::Created(channel)),
+                None => {}
+            },
+            Event::Online { native_id, models } => {
+                let agent = self.agents.get_mut(&name).context("missing agent")?;
+                agent.status = Status::Online {
+                    native_id,
+                    work: Work::Accepting(BTreeSet::new()),
+                };
+                agent.models = models;
+                self.deliver_pending(&name)?;
+            }
+            Event::Finished(id, outcome) => {
+                self.store.finish(&name, id, &outcome)?;
+                let agent = self.agents.get_mut(&name).context("missing agent")?;
+                agent.status.finished(id);
+                if matches!(outcome, Outcome::Failed(_)) {
+                    agent.uncertain = self.store.uncertain(&name)?;
+                }
+                if agent.status.idle() {
+                    self.requests.retain(|(a, _)| a != &name);
+                    self.deliver_pending(&name)?;
+                }
+                if let Outcome::Failed(reason) = outcome {
+                    self.store.record(&name, "Error", &reason)?;
+                    return Ok(Update::Attention(name, reason));
+                }
+            }
+            Event::Request(request) => {
+                self.store.record(&name, &request.title, &request.details)?;
+                self.requests.push_back((name.clone(), request));
+            }
+            Event::Resolved(id) => self
+                .requests
+                .retain(|(who, req)| who != &name || req.id != id),
+            Event::Log(label, body) => self.store.record(&name, label, &body)?,
+            Event::Delta(label, text) => {
+                if self.agents[&name]
+                    .streaming
+                    .as_ref()
+                    .is_some_and(|(old, _)| old != &label)
+                {
+                    self.flush(&name)?;
+                }
+                let agent = self.agents.get_mut(&name).context("missing agent")?;
+                agent
+                    .streaming
+                    .get_or_insert_with(|| (label, String::new()))
+                    .1
+                    .push_str(&text);
+            }
+            Event::Flush => {}
+            Event::Usage(usage) => {
+                let current = &mut self.agents.get_mut(&name).context("missing agent")?.usage;
+                current.used = usage.used.or(current.used);
+                current.capacity = usage.capacity.or(current.capacity);
+                current.total = usage.total.or(current.total);
+            }
+            Event::Warning(message) => {
+                self.store.record(&name, "Warning", &message)?;
+                return Ok(Update::Attention(name, message));
+            }
+            Event::Offline(message) => {
+                self.requests.retain(|(a, _)| a != &name);
+                self.store.disconnected(&name)?;
+                let agent = self.agents.get_mut(&name).context("missing agent")?;
+                agent.status = Status::Offline(message.clone());
+                agent.uncertain = self.store.uncertain(&name)?;
+                self.store.record(&name, "Offline", &message)?;
+                return Ok(Update::Attention(name, message));
+            }
+        }
+        Ok(Update::Agent(name))
+    }
+}

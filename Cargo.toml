@@ -7,14 +7,18 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 dirs = "7"
+nix = { version = "0.31", features = ["process", "signal"] }
 rmcp = { version = "3.17", default-features = false, features = ["server", "macros"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time"] }
+tokio-stream = "0.1"
 toml = "1"
 uuid = { version = "1", features = ["v7"] }
 

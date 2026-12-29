@@ -217,6 +217,13 @@ impl Directory {
 #[serde(transparent)]
 pub struct MessageId(pub i64);
 
+#[derive(Debug)]
+pub enum Outcome {
+    Completed,
+    Cancelled,
+    Failed(String),
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Message {
     pub id: MessageId,

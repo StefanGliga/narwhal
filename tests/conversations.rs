@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use impartial_narwhal::{
-    chat::{Chat, Handle},
+    chat::{Chat, Handle, Outcome},
     config::Config,
     store::{Image, Store},
 };
@@ -84,16 +84,15 @@ fn a_dm_is_one_ordered_history_from_either_side_even_after_resume() -> Result<()
 fn restarting_recovers_unsent_work_and_requires_consent_to_repeat_uncertain_work() -> Result<()> {
     let (dir, mut store) = setup()?;
     let a = handle("@astra");
-    store.bind_native(&a, "thread-1")?;
     let first = store
         .post(&handle("@user"), &Chat::common(), "first", &[])?
         .id;
-    store.dispatch(&a, first)?;
-    store.complete(&a, first)?;
+    store.dispatch(&a, first, "thread-1")?;
+    store.finish(&a, first, &Outcome::Completed)?;
     let active = store
         .post(&handle("@user"), &Chat::common(), "act", &[])?
         .id;
-    store.dispatch(&a, active)?;
+    store.dispatch(&a, active, "thread-1")?;
     let queued = store
         .post(&handle("@user"), &Chat::common(), "wait", &[])?
         .id;
@@ -118,7 +117,9 @@ fn detached_agents_keep_their_identity_without_getting_new_work() -> Result<()> 
     let a = handle("@astra");
     let n = handle("@neon");
     let old = store.directory().agents[&a].clone();
-    store.bind_native(&a, "thread-2")?;
+    let work = store.post(&n, &Chat::common(), "initial", &[])?.id;
+    store.dispatch(&a, work, "thread-2")?;
+    store.finish(&a, work, &Outcome::Completed)?;
     store.detach(&a)?;
     assert!(store.add_agent(old).is_err());
     store.post(&n, &Chat::common(), "before", &[])?;
