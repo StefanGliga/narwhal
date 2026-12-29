@@ -129,7 +129,7 @@ fn main() -> Result<()> {
                 let Some(agents) = terminal.new_session(&cwd, &config, &policy).await? else {
                     return Ok(());
                 };
-                Store::create(&root, &cwd, Config { agents, ..config })?
+                Store::create(&root, &cwd, &config.human, &agents)?
             }
             Start::Pick(catalog) => {
                 let Some(store) = terminal.pick(&cwd, &catalog).await? else {

@@ -12,11 +12,19 @@ use impartial_narwhal::{
 };
 use tokio::time::timeout;
 
+fn live_config() -> Result<Config> {
+    let mut config: Config = toml::from_str(include_str!("../config.example.toml"))?;
+    for template in &mut config.templates {
+        template.profile.effort = Some("low".into());
+    }
+    Ok(config)
+}
+
 fn open(store: Store) -> Result<Session> {
     Session::open(
         store,
         env!("CARGO_BIN_EXE_narwhal").into(),
-        Default::default(),
+        live_config()?.policy(None),
     )
 }
 
@@ -28,11 +36,73 @@ fn start(root: &Path) -> Result<Session> {
         .current_dir(&workspace)
         .status()?;
     ensure!(status.success(), "git init failed");
-    let mut config: Config = toml::from_str(include_str!("../config.example.toml"))?;
-    for agent in &mut config.agents {
-        agent.effort = Some("low".into());
+    let config = live_config()?;
+    open(Store::create(
+        &root.join("state"),
+        &workspace,
+        &config.human,
+        config.profiles(),
+    )?)
+}
+
+#[tokio::test]
+#[ignore = "launches real Narwhal workers across both native clients and uses model quota"]
+async fn cross_model_workers() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session = start(root.path())?;
+    let cases = [
+        ("@astra", "@neon", "@reader", "tide-365"),
+        ("@neon", "@astra", "@writer", "shore-924"),
+    ];
+    let result = async {
+        for (parent, template, worker, token) in cases {
+            let dm = Chat::direct("@user".parse()?, parent.parse()?)?;
+            let prompt = format!(
+                "Disposable Narwhal integration check. Do not read files or run commands. \
+                 Call spawn_agent on the narwhal MCP server exactly once (no native subagents). \
+                 Choose template {template}, name {worker}, and this exact task: \
+                 'No tools or files. Write only {token} as your final assistant text. \
+                 Narwhal forwards it automatically.' Then end your turn silently. \
+                 When the worker replies, leave it attached and finish silently."
+            );
+            session.post(&dm, &prompt, &[])?;
+        }
+        settle(&mut session).await?;
+        let store = session.store();
+        for (parent, template, worker, token) in cases {
+            let parent: Handle = parent.parse()?;
+            let template: Handle = template.parse()?;
+            let worker: Handle = worker.parse()?;
+            let job = store
+                .directory()
+                .delegations
+                .get(&worker)
+                .ok_or_else(|| anyhow::anyhow!("no Narwhal worker {worker}"))?;
+            ensure!(
+                job.parent == parent && job.template == template,
+                "wrong assignment"
+            );
+            ensure!(
+                store.native(&worker)?.id != store.native(&template)?.id,
+                "reused native context"
+            );
+            let history = store.history(&Chat::direct(parent, worker.clone())?, None, 10)?;
+            ensure!(
+                history.len() == 2
+                    && history[1].report.map(|r| r.task) == Some(job.task)
+                    && history[1].from == worker
+                    && history[1].message.trim() == token,
+                "expected just the task and its final report, got {history:?}"
+            );
+        }
+        ensure!(
+            store.history(&Chat::common(), None, 1)?.is_empty(),
+            "unexpected broadcast"
+        );
+        Ok(())
     }
-    open(Store::create(&root.join("state"), &workspace, config)?)
+    .await;
+    finish(session, result).await
 }
 
 async fn settle(session: &mut Session) -> Result<()> {

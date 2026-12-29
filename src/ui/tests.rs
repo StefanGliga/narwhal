@@ -7,8 +7,9 @@ use super::*;
 
 fn historical_session() -> Result<(tempfile::TempDir, Session)> {
     let root = tempfile::tempdir()?;
-    let config = toml::from_str(include_str!("../../config.example.toml"))?;
-    let mut store = Store::create(root.path(), root.path(), config)?;
+    let config: impartial_narwhal::config::Config =
+        toml::from_str(include_str!("../../config.example.toml"))?;
+    let mut store = Store::create(root.path(), root.path(), &config.human, config.profiles())?;
     let a: Handle = "@astra".parse()?;
     let n: Handle = "@neon".parse()?;
     let user = store.directory().human.clone();

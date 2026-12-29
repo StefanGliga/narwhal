@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use anyhow::Result;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use impartial_narwhal::{
-    chat::MessageId,
+    chat::{MessageId, ReportKind},
     session::Session,
     store::{Activity, ActivityId},
 };
@@ -238,7 +238,7 @@ impl Timeline {
                         } else {
                             peer_color(&message.from.to_string())
                         };
-                        let header = Line::from(vec![
+                        let mut header = Line::from(vec![
                             message.from.to_string().fg(color).bold(),
                             format!(
                                 "   {}  ·  #{}",
@@ -247,6 +247,17 @@ impl Timeline {
                             )
                             .fg(QUIET),
                         ]);
+                        if let Some(report) = message.report {
+                            let task = report.task.0;
+                            match report.kind {
+                                ReportKind::Final => {
+                                    header.push_span(format!("  ·  Report for #{task}").fg(ACCENT))
+                                }
+                                ReportKind::Failure => header.push_span(
+                                    format!("  ·  Narwhal failure  ·  #{task}").fg(ERROR),
+                                ),
+                            };
+                        }
                         let mut body = markdown(&message.message, width);
                         for image in message.images {
                             body.push_line(format!("▧  {}", plain(&image)).fg(WARN));
@@ -255,7 +266,7 @@ impl Timeline {
                     })
                     .collect()
             }
-            View::Agent(name) => {
+            View::Agent(name) | View::Archived(name) => {
                 let before = match self.snapshot {
                     Some(Snapshot::Activity(id)) if self.scrolled() => Some(id),
                     _ => None,
@@ -324,18 +335,19 @@ impl Timeline {
                             )
                         })
                 }
-                View::Chat(_) => None,
+                View::Chat(_) | View::Archived(_) => None,
             };
         }
         if self.blocks.is_empty() && self.live.is_none() {
             self.hide();
             let placeholder = match view {
                 View::Agent(_) => "Private activity will appear here.",
+                View::Archived(_) => "No activity recorded.",
                 View::Chat(_) if !view.writable(session) => {
                     "Observing this conversation. You are not a participant."
                 }
                 View::Chat(chat) if *chat == impartial_narwhal::chat::Chat::common() => {
-                    "Send a message to everyone. Press Tab, choose a chat or agent with ↑↓, then press Enter."
+                    "Message all subscribers. Press Tab, choose a chat or agent with ↑↓, then press Enter."
                 }
                 _ => "No messages yet.",
             };

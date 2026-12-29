@@ -1,7 +1,7 @@
 use anyhow::Result;
 use impartial_narwhal::{
     chat::Handle,
-    config::{Agent, Config, Permissions, Policy},
+    config::{Agent, Config, Permissions, Policy, Template},
 };
 use ratatui::{
     text::Span,
@@ -13,7 +13,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 enum Choice<'a> {
-    Template(&'a Agent),
+    Template(&'a Template),
     Custom(Backend),
 }
 
@@ -66,8 +66,8 @@ impl Terminal {
                 Action::Cancel => return Ok(None),
                 Action::Start => return Ok(Some(roster.agents)),
                 Action::Add => match roster.choices[roster.templates.selected] {
-                    Choice::Template(agent) => {
-                        roster.add(agent.clone());
+                    Choice::Template(template) => {
+                        roster.add(template.profile.clone());
                         continue;
                     }
                     Choice::Custom(backend) => Edit::New(backend),
@@ -108,7 +108,7 @@ impl Terminal {
 impl<'a> Roster<'a> {
     fn new(config: &'a Config, policy: &'a Policy) -> Self {
         let choices = config
-            .agents
+            .templates
             .iter()
             .map(Choice::Template)
             .chain([Backend::Codex, Backend::Agy].map(Choice::Custom))
@@ -203,7 +203,16 @@ impl<'a> Roster<'a> {
         ])
         .areas(body);
         let adding = self.focus == Pane::Templates;
-        let templates = section(frame, templates, "Add an agent", adding);
+        let spawning = match self.policy.max_spawn_depth {
+            0 => "spawning off".into(),
+            limit => format!("spawn depth {limit}"),
+        };
+        let add = if templates.width >= 36 {
+            "Add an agent"
+        } else {
+            "Add"
+        };
+        let templates = section(frame, templates, &format!("{add}  ·  {spawning}"), adding);
         let active = section(
             frame,
             active,
@@ -216,13 +225,21 @@ impl<'a> Roster<'a> {
             self.choices.len(),
             adding,
             |i| match self.choices[i] {
-                Choice::Template(agent) => {
+                Choice::Template(template) => {
                     let key = if i < 9 {
                         format!("{} ", i + 1)
                     } else {
                         "  ".into()
                     };
+                    let agent = &template.profile;
                     let mut row = profile(agent, templates.width.saturating_sub(4), None);
+                    if self.policy.max_spawn_depth > 0 {
+                        if !template.spawnable {
+                            row.spans.insert(0, "Manual only  ".fg(QUIET));
+                        } else if self.policy.for_agent(&agent.name) == Permissions::Unrestricted {
+                            row.spans.insert(0, "YOLO  ".fg(WARN).bold());
+                        }
+                    }
                     row.spans.insert(0, key.fg(ACCENT));
                     row
                 }

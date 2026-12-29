@@ -1,7 +1,9 @@
 mod catalog;
+mod delegations;
 mod questions;
 
 pub use catalog::{Catalog, Summary};
+use delegations::WorkerResult;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,9 +17,22 @@ use rusqlite::{Connection, Transaction, params};
 use uuid::Uuid;
 
 use crate::{
-    chat::{Channel, Chat, Directory, Handle, Message, MessageId, Outcome},
-    config::{Agent, Config},
+    chat::{Channel, Chat, Directory, Handle, Message, MessageId, Outcome, Report, ReportKind},
+    config::{Agent, check_roster},
 };
+
+const SCHEMA: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("store/questions.sql"),
+    include_str!("store/delegations.sql"),
+];
+
+fn migrate(tx: &Transaction<'_>, from: usize) -> Result<()> {
+    for change in &SCHEMA[from..] {
+        tx.execute_batch(change)?;
+    }
+    Ok(())
+}
 
 pub struct Store {
     db: Connection,
@@ -78,8 +93,14 @@ fn connect(dir: &Path) -> Result<Connection> {
 }
 
 impl Store {
-    pub fn create(root: &Path, workspace: &Path, config: Config) -> Result<Self> {
-        let config = config.check()?;
+    pub fn create<'a>(
+        root: &Path,
+        workspace: &Path,
+        human: &Handle,
+        agents: impl IntoIterator<Item = &'a Agent>,
+    ) -> Result<Self> {
+        let agents: Vec<_> = agents.into_iter().collect();
+        check_roster(human, agents.iter().copied())?;
         let id = Uuid::now_v7();
         let dir = session_dir(root, id);
         fs::DirBuilder::new()
@@ -90,19 +111,18 @@ impl Store {
         let lock = lease(&dir)?;
         let mut db = connect(&dir)?;
         let tx = db.transaction()?;
-        tx.execute_batch(include_str!("schema.sql"))?;
-        tx.execute_batch(include_str!("store/questions.sql"))?;
+        migrate(&tx, 0)?;
         tx.execute(
             "INSERT INTO session(workspace, human) VALUES (?, ?)",
             params![
                 workspace.to_str().context("workspace must be UTF-8")?,
-                config.human.to_string()
+                human.to_string()
             ],
         )?;
-        for agent in config.agents {
+        for agent in agents {
             tx.execute(
                 "INSERT INTO agents(profile) VALUES (?)",
-                [serde_json::to_string(&agent)?],
+                [serde_json::to_string(agent)?],
             )?;
         }
         tx.commit()?;
@@ -111,8 +131,9 @@ impl Store {
 
     fn load(mut db: Connection, id: Uuid, workspace: &Path, lock: File) -> Result<Self> {
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let version = usize::try_from(version).context("invalid session format")?;
         ensure!(
-            matches!(version, 1 | 2),
+            (1..=SCHEMA.len()).contains(&version),
             "unsupported session format {version}"
         );
         let human: String = db.query_row(
@@ -123,6 +144,7 @@ impl Store {
         let mut directory = Directory {
             human: human.parse()?,
             agents: BTreeMap::new(),
+            delegations: BTreeMap::new(),
             groups: BTreeMap::new(),
         };
         for row in db
@@ -145,9 +167,8 @@ impl Store {
         }
         // Only migrate after checking the workspace and loading the saved roster.
         let tx = db.transaction()?;
-        if version == 1 {
-            tx.execute_batch(include_str!("store/questions.sql"))?;
-        }
+        migrate(&tx, version)?;
+        directory.delegations = delegations::load(&tx)?;
         // A dead client cannot tell whether the provider acted before disconnecting.
         tx.execute(
             "UPDATE deliveries SET state = 'uncertain' WHERE state = 'running'",
@@ -312,7 +333,13 @@ impl Store {
             .cloned()
             .collect::<Vec<_>>();
         let tx = self.db.transaction()?;
-        let id = insert_message(&tx, chat, sender, body, images, &recipients)?;
+        let id = insert_message(
+            &tx,
+            chat,
+            sender,
+            Content::Message(body, images),
+            &recipients,
+        )?;
         tx.commit()?;
         Ok(Posted { id, recipients })
     }
@@ -324,7 +351,8 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<Message>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT id, sender, body, sent_at FROM messages WHERE chat=? AND id<? ORDER BY id DESC LIMIT ?"
+            "SELECT id, sender, body, sent_at, report_for, failure
+             FROM messages WHERE chat=? AND id<? ORDER BY id DESC LIMIT ?",
         )?;
         let mut rows = stmt.query(params![
             chat.to_string(),
@@ -347,12 +375,21 @@ impl Store {
             .prepare_cached("SELECT name FROM images WHERE message=? ORDER BY rowid")?
             .query_map([id.0], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let failure: bool = row.get(5)?;
         Ok(Message {
             id,
             to: chat.destination(&from).context("sender outside DM")?,
             from,
             message: row.get(2)?,
             sent_at: row.get(3)?,
+            report: row.get::<_, Option<i64>>(4)?.map(|task| Report {
+                task: MessageId(task),
+                kind: if failure {
+                    ReportKind::Failure
+                } else {
+                    ReportKind::Final
+                },
+            }),
             images,
         })
     }
@@ -403,13 +440,14 @@ impl Store {
 
     pub fn pending(&self, name: &Handle) -> Result<Vec<Message>> {
         let mut stmt = self.db.prepare_cached(
-            "SELECT id,sender,body,sent_at,chat FROM messages JOIN deliveries ON messages.id=deliveries.message
-             WHERE recipient=? AND state='pending' ORDER BY id"
+            "SELECT id, sender, body, sent_at, report_for, failure, chat
+             FROM messages JOIN deliveries ON messages.id=deliveries.message
+             WHERE recipient=? AND state='pending' ORDER BY id",
         )?;
         let mut rows = stmt.query([name.to_string()])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
-            result.push(self.read_message(&row.get::<_, String>(4)?.parse()?, row)?);
+            result.push(self.read_message(&row.get::<_, String>(6)?.parse()?, row)?);
         }
         Ok(result)
     }
@@ -431,25 +469,48 @@ impl Store {
         Ok(())
     }
 
-    pub fn finish(&mut self, name: &Handle, id: MessageId, outcome: &Outcome) -> Result<()> {
+    /// Commit the delivery acknowledgements and any resulting report together.
+    /// An interrupted or already acknowledged turn cannot publish a late answer.
+    pub fn finish(
+        &mut self,
+        name: &Handle,
+        messages: &[MessageId],
+        outcome: &Outcome,
+    ) -> Result<Option<(Chat, Posted)>> {
         let state = match outcome {
-            Outcome::Completed => "done",
+            Outcome::Completed(_) => "done",
             Outcome::Cancelled => "cancelled",
             Outcome::Failed(_) => "uncertain",
         };
         let tx = self.db.transaction()?;
-        let changed = tx.execute(
-            "UPDATE deliveries SET state=? WHERE recipient=? AND message=? AND state='running'",
-            params![state, name.to_string(), id.0],
-        )?;
-        if changed != 0 && matches!(outcome, Outcome::Completed) {
-            tx.execute(
-                "UPDATE agents SET introduced=1 WHERE name=?",
-                [name.to_string()],
+        let mut changed = 0;
+        for id in messages {
+            changed += tx.execute(
+                "UPDATE deliveries SET state=? WHERE recipient=? AND message=? AND state='running'",
+                params![state, name.to_string(), id.0],
             )?;
         }
+        let report = if changed > 0 {
+            if matches!(outcome, Outcome::Completed(_)) {
+                tx.execute(
+                    "UPDATE agents SET introduced=1 WHERE name=?",
+                    [name.to_string()],
+                )?;
+            }
+            match outcome {
+                Outcome::Completed(Some(text)) if !text.trim().is_empty() => {
+                    delegations::report(&tx, &self.directory, name, WorkerResult::Answer(text))?
+                }
+                Outcome::Failed(_) => {
+                    delegations::report(&tx, &self.directory, name, WorkerResult::TurnFailed)?
+                }
+                Outcome::Completed(_) | Outcome::Cancelled => None,
+            }
+        } else {
+            None
+        };
         tx.commit()?;
-        Ok(())
+        Ok(report)
     }
 
     pub fn interrupt(&self, name: &Handle) -> Result<()> {
@@ -457,12 +518,28 @@ impl Store {
         Ok(())
     }
 
-    pub fn disconnected(&self, name: &Handle) -> Result<()> {
-        self.db.execute(
+    pub(crate) fn disconnected(
+        &mut self,
+        name: &Handle,
+        reason: Disconnect,
+    ) -> Result<Option<(Chat, Posted)>> {
+        let tx = self.db.transaction()?;
+        let running = tx.execute(
             "UPDATE deliveries SET state='uncertain' WHERE recipient=? AND state='running'",
             [name.to_string()],
         )?;
-        Ok(())
+        let report = match reason {
+            Disconnect::Shutdown => None,
+            Disconnect::Failed if running > 0 => {
+                delegations::report(&tx, &self.directory, name, WorkerResult::TurnFailed)?
+            }
+            Disconnect::Failed if has_pending(&tx, name)? => {
+                delegations::report(&tx, &self.directory, name, WorkerResult::LaunchFailed)?
+            }
+            Disconnect::Failed => None,
+        };
+        tx.commit()?;
+        Ok(report)
     }
 
     pub fn uncertain(&self, name: &Handle) -> Result<Vec<MessageId>> {
@@ -514,17 +591,39 @@ impl Store {
     }
 }
 
+fn has_pending(db: &Connection, agent: &Handle) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM deliveries WHERE recipient=? AND state='pending')",
+        [agent.to_string()],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) enum Disconnect {
+    Shutdown,
+    Failed,
+}
+
+enum Content<'a> {
+    Message(&'a str, &'a [Image]),
+    Report(&'a str, Report),
+}
+
 fn insert_message(
     tx: &Transaction<'_>,
     chat: &Chat,
     sender: &Handle,
-    body: &str,
-    images: &[Image],
+    content: Content<'_>,
     recipients: &[Handle],
 ) -> Result<MessageId> {
+    let (body, images, report) = match content {
+        Content::Message(text, images) => (text, images, None),
+        Content::Report(text, report) => (text, &[][..], Some(report)),
+    };
+    let failure = report.is_some_and(|r| r.kind == ReportKind::Failure);
     let id = MessageId(tx.query_row(
-        "INSERT INTO messages(chat, sender, body) VALUES (?, ?, ?) RETURNING id",
-        params![chat.to_string(), sender.to_string(), body],
+        "INSERT INTO messages(chat, sender, body, report_for, failure) VALUES (?, ?, ?, ?, ?) RETURNING id",
+        params![chat.to_string(), sender.to_string(), body, report.map(|r| r.task.0), failure],
         |row| row.get(0),
     )?);
     for image in images {

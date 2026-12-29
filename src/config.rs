@@ -13,13 +13,35 @@ use crate::chat::Handle;
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub human: Handle,
-    pub agents: Vec<Agent>,
+    #[serde(rename = "agents")]
+    pub templates: Vec<Template>,
+    #[serde(default = "default_spawn_depth")]
+    pub max_spawn_depth: usize,
     #[serde(default)]
     pub expand_tool_results: bool,
     #[serde(default)]
     pub yolo: bool,
     #[serde(default)]
     pub permissions: BTreeMap<Handle, Permissions>,
+}
+
+fn default_spawn_depth() -> usize {
+    1
+}
+
+/// Availability for spawning comes from the current configuration. It is
+/// never serialized into the agent profile saved with a conversation.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Template {
+    #[serde(flatten)]
+    pub profile: Agent,
+    #[serde(default = "enabled")]
+    pub spawnable: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 impl Config {
@@ -47,21 +69,44 @@ impl Config {
             Some(_) => BTreeMap::new(),
             None => self.permissions.clone(),
         };
-        Policy { default, overrides }
+        let templates = self
+            .templates
+            .iter()
+            .filter(|t| t.spawnable)
+            .map(|t| t.profile.clone())
+            .collect();
+        Policy {
+            default,
+            overrides,
+            templates,
+            max_spawn_depth: self.max_spawn_depth,
+        }
+    }
+
+    pub fn profiles(&self) -> impl Iterator<Item = &Agent> {
+        self.templates.iter().map(|t| &t.profile)
     }
 
     pub fn check(self) -> Result<Self> {
-        let mut names = BTreeSet::from([&self.human]);
-        for agent in &self.agents {
-            ensure!(
-                names.insert(&agent.name),
-                "duplicate participant {}",
-                agent.name
-            );
-            agent.check()?;
-        }
+        check_roster(&self.human, self.profiles())?;
         Ok(self)
     }
+}
+
+pub(crate) fn check_roster<'a>(
+    human: &'a Handle,
+    profiles: impl IntoIterator<Item = &'a Agent>,
+) -> Result<()> {
+    let mut names = BTreeSet::from([human]);
+    for agent in profiles {
+        ensure!(
+            names.insert(&agent.name),
+            "duplicate participant {}",
+            agent.name
+        );
+        agent.check()?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -110,9 +155,19 @@ pub enum Permissions {
 pub struct Policy {
     default: Permissions,
     overrides: BTreeMap<Handle, Permissions>,
+    templates: Vec<Agent>,
+    pub max_spawn_depth: usize,
 }
 
 impl Policy {
+    pub fn spawn_templates(&self, depth: usize) -> &[Agent] {
+        if depth < self.max_spawn_depth {
+            &self.templates
+        } else {
+            &[]
+        }
+    }
+
     pub fn for_agent(&self, name: &Handle) -> Permissions {
         self.overrides.get(name).copied().unwrap_or(self.default)
     }

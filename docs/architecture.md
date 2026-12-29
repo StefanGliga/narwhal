@@ -33,8 +33,9 @@ unavailable. The native client still checks the selection at launch.
 
 The [catalog](../src/store/catalog.rs) reads summaries for the canonical
 checkout. The picker acquires the session lock only after confirmation.
-Resuming skips setup and uses the saved profiles. Display and permission
-settings come from the current launch.
+Resuming skips setup and uses the saved profiles. Display settings, permission
+overrides, the spawn depth limit and the pool of templates for future workers
+come from the current launch.
 
 ## Follow a message
 
@@ -65,10 +66,12 @@ would cause an unnecessary wake-up. There are no other turn limits or filters.
 
 | Tool | Contract |
 | --- | --- |
-| `send_message(to, message)` | Publish to `#common`, a group, or one `@handle`. Returns a message ID. |
+| `send_message(to, message)` | Publish to a subscribed channel or one `@handle`. Returns a message ID. |
 | `ask_question(questions, async)` | Ask the human in a private DM. The boolean is required. |
+| `spawn_agent(template, task, name?)` | Start a fresh worker. Returns a queued task receipt. |
+| `dismiss_agent(agent)` | Detach your idle or offline worker. Its history remains available. |
 | `create_chat(name, participants)` | Create a unique `#name` with the sender and at least one other attached participant. |
-| `list_chats()` | Return the caller, human, attached agents, common chat and accessible groups. |
+| `list_chats()` | Return identity, participants and status, accessible chats, depth, maximum depth and available templates. |
 | `read_history(chat, before?, limit?)` | Return the latest page before an exclusive message ID, oldest first. Default 20, maximum 100. Includes image names. |
 
 The CLI launches the same executable in hidden `mcp-bridge` mode. The relay
@@ -80,6 +83,52 @@ applied to its replacement.
 No remote listener or global MCP installation is needed. This is a single-user
 tool. Processes running as the same OS user with unrestricted shell access
 could access other session files or sockets. Treat all attached agents as trusted.
+
+## Delegating a task
+
+Use the `narwhal` MCP server to distinguish these calls from a native client's
+own subagent facilities. `list_chats().spawn_templates` lists the permitted
+template handles, backends, models, efforts and permissions for the caller.
+Pass a self-contained assignment to `spawn_agent`.
+
+```json
+{"template":"@neon","name":"@reviewer","task":"Review the diff for missing tests. Leave files unchanged."}
+```
+
+The receipt `{"agent":"@reviewer","task_id":12,"status":"queued"}` means
+the [store](../src/store/delegations.rs) committed the new profile, its
+parent and template, the assignment DM and its pending delivery together.
+Startup runs asynchronously. Omitting `name` allocates a numbered handle.
+Detached names remain reserved. The parent cannot override the profile or
+permission settings. The worker starts with its own native thread and the
+usual introduction, including the identity of the parent and the reporting
+rule. No parent transcript is copied.
+
+The [directory](../src/chat.rs) excludes workers from `#common` for reading,
+posting and delivery. They can still exchange DMs, use `ask_question` and
+participate in groups. Even at maximum depth they may use existing chats and
+manage their own workers. The store checks the current policy on every spawn.
+Depth comes from the chain of assignments, including detached ancestors.
+
+At the end of each successful worker turn, nonblank final assistant text
+becomes a DM to the immediate parent. The parent can be idle or working.
+This applies regardless of who sent the input. The report has two extra fields
+in both the incoming envelope and history, `"report_for":12` referencing the
+original task and `"report_kind":"final"`. A launch or turn failure produces
+a fixed notice with `"report_kind":"failure"`. Native errors and partial
+output stay in private activity. Silent successes and interrupts produce no
+report. The worker can continue to receive follow-ups.
+
+Delivery acknowledgements, the report and its delivery to the parent commit
+in one transaction. Only a turn with running deliveries can publish a result.
+An unexpected client exit marks running work uncertain. A failed launch
+leaves the task queued for an operator restart. Shutting down the harness
+does not send a failure message.
+
+The parent can dismiss its own worker once it is idle or offline and has no
+open questions. The operator can use the usual stop, detach and attach
+commands. Detaching one agent leaves its descendants alone. A report to a
+detached parent stays in DM history without scheduling a delivery.
 
 ## Questions
 
@@ -144,12 +193,17 @@ Their turn lifecycles differ.
   acknowledges `turn/start` separately from `turn/completed`. Many message
   IDs can map to the same native turn. A steering request that explicitly
   reports the absence of an active turn is safe to start as a new turn.
-  Other errors leave work uncertain.
+  Other errors leave work uncertain. The adapter associates completed answer
+  items with their turn ID, independently of streamed activity. Commentary,
+  partial answers and native questions stay private.
 - [Antigravity](../src/runtime/agy.rs) starts `agy acp` and passes the MCP
   server when creating or resuming the session. Each
   [ACP prompt](https://antigravity.google/docs/ide/extensions/acp/) has its own
-  request ID. Further prompts steer an active turn. The event loop continues
-  handling tool calls and human decisions while responses are outstanding.
+  request ID. Further prompts steer an active turn. An early `end_turn` can
+  acknowledge one prompt while others remain outstanding. The adapter waits
+  for the last response and uses only the trailing assistant message. It
+  groups chunks by message ID and clears the candidate on tools, plans,
+  reasoning or new input. A failed turn leaves the combined work uncertain.
 
 The native clients manage authentication, tools, context compaction and
 private history. Narwhal stores their session identifiers. It cannot reconstruct
@@ -160,6 +214,8 @@ again with the new session’s first input.
 ### Permission lifetime
 
 The global and per-handle settings are resolved from the current launch.
+Workers use the original template handle for this lookup, including after
+reattachment and resume. An agent-chosen name cannot change permissions.
 A requested unrestricted run uses `--dangerously-skip-permissions` in
 Antigravity and turn-level `dangerFullAccess` with `never` approvals in Codex.
 
@@ -174,9 +230,11 @@ policy can still restrict the native client.
 
 ## Storage and recovery
 
-The [base schema](../src/schema.sql) and [question inbox](../src/store/questions.sql)
-are per conversation. Opening a version 1 session adds the inbox transactionally.
-Session directories are
+Each conversation has its own [base schema](../src/schema.sql),
+[question inbox](../src/store/questions.sql) and
+[worker assignments](../src/store/delegations.sql). Opening an older session
+applies the remaining migrations in order in one transaction, after checking
+the workspace. Browsing the catalog is read-only. Session directories are
 private to the user. A file lock excludes a second owner of the same session.
 Each delivery goes through these states.
 

@@ -1,8 +1,8 @@
 use anyhow::Result;
 use impartial_narwhal::{
-    chat::{Chat, Handle},
+    chat::{Chat, Handle, Presence},
     config::Permissions,
-    session::{LiveAgent, Session, Status, Work},
+    session::{LiveAgent, Session, Status},
 };
 use ratatui::{
     Frame,
@@ -168,7 +168,8 @@ impl Ui {
             .border_style(if navigating { ACCENT } else { RULE });
         let inner = border.inner(area);
         frame.render_widget(border, area);
-        let human = &session.store().directory().human;
+        let directory = session.store().directory();
+        let human = &directory.human;
         let mut lines = Vec::new();
         let mut active = 0;
         let mut section = "";
@@ -183,7 +184,9 @@ impl Ui {
                     "DIRECT"
                 }
                 View::Chat(_) => "OBSERVING",
+                View::Agent(name) if directory.delegations.contains_key(name) => "WORKERS",
                 View::Agent(_) => "AGENTS",
+                View::Archived(_) => "ARCHIVED",
             };
             if group != section {
                 if !lines.is_empty() {
@@ -205,6 +208,7 @@ impl Ui {
                     spans.push(icon.fg(color));
                     spans.push(" ".into());
                 }
+                View::Archived(_) => spans.push("· ".fg(QUIET)),
                 View::Chat(_) => {
                     let marker = if !view.writable(session) {
                         "◌ ".into()
@@ -229,7 +233,10 @@ impl Ui {
             if let View::Agent(name) = view {
                 let agent = &session.agents()[name];
                 let (_, text, color) = status(name, agent, session);
-                let profile = &session.store().directory().agents[name];
+                let profile = &directory.agents[name];
+                if let Some(job) = directory.delegations.get(name) {
+                    lines.push(Line::from(format!("    for {}", job.parent)).fg(ACCENT));
+                }
                 lines.push(Line::from(format!("    {}", profile.model)).fg(QUIET));
                 let mut state = vec![format!("    {text}").fg(color)];
                 if agent.permissions == Permissions::Unrestricted {
@@ -283,7 +290,7 @@ impl Ui {
             Line::from(" ↑↓ choose   Enter / Tab chat").fg(ACCENT)
         } else if self.timeline.scrolled() {
             Line::from(" Ctrl+End follow   Tab navigate").fg(ACCENT)
-        } else if matches!(self.current, View::Agent(_)) {
+        } else if matches!(self.current, View::Agent(_) | View::Archived(_)) {
             Line::from(" Click ▸ / ▾    F4 toggle all").fg(QUIET)
         } else if context.width < 37 {
             Line::from(" F1 help   Tab navigate").fg(QUIET)
@@ -363,15 +370,12 @@ fn status(
     {
         return ("?", "Waiting", WARN);
     }
-    match &agent.status {
-        Status::Connecting => ("◌", "Connecting", QUIET),
-        Status::Online {
-            work: Work::Stopping(_),
-            ..
-        } => ("●", "Stopping", WARN),
-        Status::Online { .. } if agent.status.idle() => ("●", "Idle", ACCENT),
-        Status::Online { .. } => ("◆", "Working", Color::Indexed(111)),
-        Status::Offline(_) => ("×", "Offline", ERROR),
+    match agent.status.presence() {
+        Presence::Connecting => ("◌", "Connecting", QUIET),
+        Presence::Stopping => ("●", "Stopping", WARN),
+        Presence::Idle => ("●", "Idle", ACCENT),
+        Presence::Working => ("◆", "Working", Color::Indexed(111)),
+        Presence::Offline => ("×", "Offline", ERROR),
     }
 }
 
@@ -382,12 +386,22 @@ fn view_title(frame: &mut Frame, area: Rect, view: &View, session: &Session) {
         view.label(&directory.human).bold().fg(ACCENT),
     ];
     match view {
+        View::Archived(name) => {
+            let job = &directory.delegations[name];
+            spans
+                .push(format!("   ARCHIVED  ·  {}  ·  task #{}", job.parent, job.task.0).fg(QUIET));
+        }
         View::Agent(name) => {
             let agent = &session.agents()[name];
             let profile = &directory.agents[name];
             let (_, state, color) = status(name, agent, session);
             spans.push("   PRIVATE  ·  ".fg(QUIET));
             spans.push(state.fg(color));
+            if let Some(job) = directory.delegations.get(name) {
+                spans.push(
+                    format!("  ·  Final answers → {}  ·  #{}", job.parent, job.task.0).fg(ACCENT),
+                );
+            }
             spans.push(
                 format!(
                     "  ·  {} {}",
@@ -404,12 +418,18 @@ fn view_title(frame: &mut Frame, area: Rect, view: &View, session: &Session) {
             }
         }
         View::Chat(chat) => {
-            if !view.writable(session) {
+            let writable = view.writable(session);
+            if !writable {
                 spans.push("   OBSERVING".fg(WARN).bold());
             }
             match chat {
-                Chat::Direct(_) if view.writable(session) => {
-                    spans.push("   Direct message".fg(QUIET))
+                Chat::Direct(pair) if writable => {
+                    spans.push("   Direct message".fg(QUIET));
+                    if let Some(worker) = pair.other(&directory.human)
+                        && let Some(job) = directory.delegations.get(worker)
+                    {
+                        spans.push(format!("  ·  Final answers → {}", job.parent).fg(WARN));
+                    }
                 }
                 Chat::Direct(_) => {}
                 Chat::Channel(_) => {
@@ -470,6 +490,7 @@ impl Ui {
                     ),
                     Line::from("Ctrl+C interrupts this DM’s agent or all agents in a group."),
                     Line::from("Other participants’ DMs and private activity are read-only."),
+                    Line::from("Workers use DMs and groups. Final answers go to their parent."),
                     Line::default(),
                 ];
                 lines.extend(COMMANDS.iter().map(|(cmd, help)| {
@@ -576,6 +597,31 @@ fn session_status(session: &Session) -> Result<Text<'static>> {
     let store = session.store();
     let mut body = Text::raw(plain(&store.workspace.to_string_lossy()));
     body.push_line(store.id.simple().to_string().fg(QUIET));
+    let policy = session.policy();
+    let templates = policy
+        .spawn_templates(0)
+        .iter()
+        .map(|t| {
+            let access = if policy.for_agent(&t.name) == Permissions::Unrestricted {
+                " YOLO"
+            } else {
+                ""
+            };
+            format!("{}{access}", t.name)
+        })
+        .collect::<Vec<_>>();
+    if templates.is_empty() {
+        body.push_line("No templates available for spawning".fg(QUIET));
+    } else {
+        body.push_line(
+            format!(
+                "Spawn depth {}  ·  {}",
+                policy.max_spawn_depth,
+                templates.join("  ")
+            )
+            .fg(QUIET),
+        );
+    }
     for (name, agent) in session.agents() {
         let (_, state, color) = status(name, agent, session);
         let profile = &store.directory().agents[name];
@@ -592,6 +638,16 @@ fn session_status(session: &Session) -> Result<Text<'static>> {
         ]));
         if agent.permissions == Permissions::Unrestricted {
             body.push_line("YOLO enabled".fg(WARN));
+        }
+        if let Some(task) = store.directory().delegations.get(name) {
+            body.push_line(
+                format!(
+                    "Worker for {}  ·  template {}  ·  depth {}",
+                    task.parent, task.template, task.depth
+                )
+                .fg(ACCENT),
+            );
+            body.push_line(format!("Task  {}", plain(&store.preview(task.task)?)));
         }
         if let Status::Offline(reason) = &agent.status {
             body.extend(Text::raw(plain(reason)).fg(ERROR));

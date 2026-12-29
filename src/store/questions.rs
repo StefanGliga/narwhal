@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use rusqlite::params;
 
-use super::{Store, insert_message};
+use super::{Content, Store, insert_message};
 use crate::{
     chat::{Chat, Handle, MessageId},
     question::{Batch, Delivery, PendingQuestion, QuestionId, Response},
@@ -21,7 +21,13 @@ impl Store {
         );
         let chat = Chat::direct(agent.clone(), human.clone())?;
         let tx = self.db.transaction()?;
-        let id = insert_message(&tx, &chat, agent, &batch.message(), &[], &[])?;
+        let id = insert_message(
+            &tx,
+            &chat,
+            agent,
+            Content::Message(&batch.message(), &[]),
+            &[],
+        )?;
         if matches!(delivery, Delivery::DirectMessage) {
             tx.execute(
                 "INSERT INTO pending_questions(message, batch) VALUES (?, ?)",
@@ -75,8 +81,7 @@ impl Store {
             &tx,
             &chat,
             human,
-            &reply.message(inquiry.id),
-            &[],
+            Content::Message(&reply.message(inquiry.id), &[]),
             recipients,
         )?;
         tx.commit()?;
@@ -134,8 +139,9 @@ mod tests {
     fn only_deferred_replies_become_deliveries_and_survive_reopening() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path();
-        let config = toml::from_str(include_str!("../../config.example.toml"))?;
-        let mut store = Store::create(path, path, config)?;
+        let config: crate::config::Config =
+            toml::from_str(include_str!("../../config.example.toml"))?;
+        let mut store = Store::create(path, path, &config.human, config.profiles())?;
         let reopen = || Catalog::read(path, path)?.resume_last();
         let agent: Handle = "@astra".parse()?;
         let other: Handle = "@neon".parse()?;

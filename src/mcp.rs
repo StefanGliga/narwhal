@@ -28,7 +28,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    chat::{Channel, Chat, Handle, MessageId},
+    chat::{Channel, Chat, Handle, MessageId, Presence},
+    config::Policy,
     question::{Batch, Delivery, PendingQuestion, Question, QuestionId},
     runtime::Event,
     store::{Posted, Store},
@@ -41,6 +42,28 @@ struct SendMessage {
     to: String,
     /// The message to publish. Markdown is supported.
     message: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SpawnAgent {
+    /// A template handle from list_chats().spawn_templates, e.g. @neon.
+    #[schemars(with = "String")]
+    template: Handle,
+    /// A self-contained assignment sent as a private DM. No history is copied.
+    #[schemars(length(min = 1))]
+    task: String,
+    /// Optional unused @handle. Omit for an automatically numbered handle.
+    #[schemars(with = "Option<String>")]
+    name: Option<Handle>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DismissAgent {
+    /// The @handle of an idle or offline worker you spawned.
+    #[schemars(with = "String")]
+    agent: Handle,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -101,6 +124,8 @@ struct ReadHistory {
 
 enum Action {
     Send(SendMessage),
+    Spawn(SpawnAgent),
+    Dismiss(DismissAgent),
     Create(CreateChat),
     List,
     History(ReadHistory),
@@ -114,12 +139,20 @@ pub struct Call {
 pub enum Change {
     Posted(Chat, Posted),
     Created(Channel),
+    Spawned(Handle),
+    Dismissed(Handle),
 }
 
 impl Call {
     /// The receipt depends only on the local transaction, never on a peer's response.
-    pub fn resolve(self, from: &Handle, store: &mut Store) -> Option<Change> {
-        let result = self.action.run(from, store);
+    pub fn resolve(
+        self,
+        from: &Handle,
+        store: &mut Store,
+        policy: &Policy,
+        presence: impl Fn(&Handle) -> Option<Presence>,
+    ) -> Option<Change> {
+        let result = self.action.run(from, store, policy, presence);
         let (reply, change) = match result {
             Ok((response, change)) => (Ok(response.to_string()), change),
             Err(error) => (Err(format!("{error:#}")), None),
@@ -130,13 +163,43 @@ impl Call {
 }
 
 impl Action {
-    fn run(self, from: &Handle, store: &mut Store) -> Result<(Value, Option<Change>)> {
+    fn run(
+        self,
+        from: &Handle,
+        store: &mut Store,
+        policy: &Policy,
+        presence: impl Fn(&Handle) -> Option<Presence>,
+    ) -> Result<(Value, Option<Change>)> {
         let directory = store.directory();
         ensure!(
             directory.agents.contains_key(from),
             "agent no longer attached"
         );
+        if matches!(self, Self::Spawn(_) | Self::Dismiss(_)) {
+            ensure!(presence(from) == Some(Presence::Working), "no active turn");
+        }
         match self {
+            Action::Spawn(request) => {
+                let (agent, task) = store.spawn_agent(
+                    from,
+                    policy,
+                    &request.template,
+                    request.name,
+                    &request.task,
+                )?;
+                Ok((
+                    json!({"agent":agent, "task_id":task, "status":"queued"}),
+                    Some(Change::Spawned(agent)),
+                ))
+            }
+            Action::Dismiss(request) => {
+                let state = presence(&request.agent).context("worker is not attached")?;
+                store.dismiss_agent(from, &request.agent, state)?;
+                Ok((
+                    json!({"dismissed":request.agent}),
+                    Some(Change::Dismissed(request.agent)),
+                ))
+            }
             Action::Send(request) => {
                 let chat = directory.address(from, &request.to)?;
                 let posted = store.post(from, &chat, &request.message, &[])?;
@@ -160,12 +223,37 @@ impl Action {
                 let agents = directory
                     .agents
                     .values()
-                    .map(|a| json!({"name": a.name, "model": a.model}))
+                    .map(|a| {
+                        let mut entry = json!({
+                            "name": a.name, "backend": a.backend, "model": a.model,
+                            "status": presence(&a.name)
+                        });
+                        if let Some(task) = directory.delegations.get(&a.name) {
+                            entry["parent"] = json!(task.parent);
+                            entry["task_id"] = json!(task.task);
+                        }
+                        entry
+                    })
+                    .collect::<Vec<_>>();
+                let common = directory
+                    .subscribed(from, &Chat::common())
+                    .then_some("#common");
+                let depth = directory.depth(from);
+                let templates = policy
+                    .spawn_templates(depth)
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "name": t.name, "backend": t.backend, "model": t.model,
+                            "effort": t.effort, "permissions": policy.for_agent(&t.name)
+                        })
+                    })
                     .collect::<Vec<_>>();
                 Ok((
                     json!({
                         "you": from, "human": directory.human, "agents": agents,
-                        "common": "#common", "groups": groups,
+                        "common": common, "groups": groups,
+                        "spawn_templates": templates, "depth": depth, "max_spawn_depth": policy.max_spawn_depth,
                     }),
                     None,
                 ))
@@ -210,6 +298,26 @@ fn always_load() -> MetaObject {
 
 #[tool_router(server_handler)]
 impl Tools {
+    /// Start a fresh Narwhal worker asynchronously from a configured template.
+    /// Its final answers come back to you privately. It shares the checkout,
+    /// can use DMs and groups, and has no access to #common.
+    #[tool(meta = always_load(), annotations(destructive_hint = false, open_world_hint = false))]
+    async fn spawn_agent(
+        &self,
+        Parameters(request): Parameters<SpawnAgent>,
+    ) -> Result<String, String> {
+        self.request(Action::Spawn(request)).await
+    }
+
+    /// Detach your idle or offline Narwhal worker and cancel queued work. History is kept.
+    #[tool(meta = always_load(), annotations(destructive_hint = false, open_world_hint = false))]
+    async fn dismiss_agent(
+        &self,
+        Parameters(request): Parameters<DismissAgent>,
+    ) -> Result<String, String> {
+        self.request(Action::Dismiss(request)).await
+    }
+
     /// Publish a message in Narwhal. Use ask_question for decisions from the human.
     #[tool(meta = always_load(), annotations(destructive_hint = false, open_world_hint = false))]
     async fn send_message(
@@ -269,7 +377,7 @@ impl Tools {
         self.request(Action::Create(request)).await
     }
 
-    /// List the current roster, your identity and your accessible chats.
+    /// List your identity, accessible chats, active agents and available spawn_templates.
     #[tool(meta = always_load(), annotations(read_only_hint = true, open_world_hint = false))]
     async fn list_chats(&self) -> Result<String, String> {
         self.request(Action::List).await

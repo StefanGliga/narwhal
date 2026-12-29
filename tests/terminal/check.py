@@ -100,6 +100,8 @@ model = "test"
         )
 
     def close():
+        # A sent DM can be visible before the native turn acknowledges it.
+        expect("Ctrl+Q", absent="Working")
         tmux("send-keys", "C-q")
         expect("SHELL_READY")
 
@@ -187,7 +189,7 @@ model = "test"
         expect("already in use")
         tmux("send-keys", "C-u")
         type_line("Scout")
-        click(expect("@scout", absent="Add agent"), "S Start")
+        click(expect("S Start", absent="Enter Save"), "S Start")
         expect("3/3 online")
         type_line("separate conversation")
         for name in ("@alpha", "@alpha-2", "@scout"):
@@ -388,6 +390,117 @@ model = "test"
         type_line("/open @beta")
         expect("decision declined", absent="F5 Questions")
         close()
+
+        config.write_text("""human = "@operator"
+[permissions]
+"@worker" = "unrestricted"
+"@reviewer" = "native"
+[[agents]]
+name = "@alpha"
+backend = "agy"
+model = "test"
+spawnable = false
+[[agents]]
+name = "@beta"
+backend = "agy"
+model = "test"
+spawnable = false
+[[agents]]
+name = "@reviewer"
+backend = "agy"
+model = "test"
+effort = "high"
+instructions = "Reviewer directions"
+[[agents]]
+name = "@missing"
+backend = "codex"
+model = "unavailable"
+""")
+        existing = set((root / "state").iterdir())
+        open_window()
+        expect("New session")
+        tmux("send-keys", "1", "2", "s")
+        expect("2/2 online")
+        type_line("/open @alpha")
+        type_line("parent-only details, start independent review")
+        expect("3/3 online")
+        type_line("/open @worker")
+        expect("ready for a follow-up")
+        type_line("/open @alpha")
+        type_line("try to dismiss reviewer")
+        expect("@alpha denied dismissal of working reviewer")
+        type_line("/open @beta")
+        expect("review group reached peer")
+        type_line("/open #common")
+        type_line("broadcast after spawn")
+        type_line("/open @worker")
+        type_line("extra context")
+        type_line("/open @alpha")
+        expect("received review complete")
+        type_line("/open @beta")
+        type_line("try to dismiss reviewer")
+        expect("@beta denied dismissal of idle reviewer")
+        close()
+
+        open_window("-c")
+        expect("3/3 online")
+        type_line("/open @worker")
+        type_line("another review")
+        type_line("/inspect @worker")
+        expect("Tool permission")
+        tmux("send-keys", "F2")
+        expect("Create a sample file")
+        tmux("send-keys", "C-n")
+        expect("second report")
+        type_line("/open @alpha")
+        expect("received second report")
+        type_line("trigger a failed launch")
+        expect("failure reported for @absent")
+        type_line("/open @worker")
+        type_line("finish without a report")
+        expect("finished silently")
+        type_line("trigger a failed turn")
+        type_line("/open @alpha")
+        expect("failure reported for @worker")
+        type_line("release reviewer")
+        expect("reviewer released")
+        expect("2/2 online")
+        type_line("/inspect @worker")
+        expect("private failure details")
+        tmux("send-keys", "PPage", "PPage")
+        expect("private preamble")
+        type_line("/open @alpha")
+        type_line("test dismissal during a draft")
+        expect("Tool permission")
+        type_line("/open @temp")
+        tmux("send-keys", "-l", "keep this private")
+        expect("keep this private")
+        tmux("send-keys", "F2")
+        expect("Create a sample file")
+        tmux("send-keys", "C-n")
+        expect("brief response", absent="keep this private")
+        type_line("/attach @temp")
+        expect("3/3 online")
+        type_line("/open @temp")
+        expect("keep this private")
+        close()
+
+        (created,) = set((root / "state").iterdir()) - existing
+        with sqlite3.connect(created / "session.sqlite3") as db:
+            exchange = db.execute(
+                "SELECT sender, body FROM messages WHERE chat='@alpha+@worker' AND NOT failure ORDER BY id"
+            ).fetchall()
+            failures = db.execute(
+                "SELECT sender FROM messages WHERE failure ORDER BY id"
+            ).fetchall()
+        if failures != [("@absent",), ("@worker",)]:
+            raise RuntimeError(f"unexpected failure notices {failures}")
+        if exchange != [
+            ("@alpha", "audit in a clean context"),
+            ("@worker", "review complete"),
+            ("@worker", "second report"),
+        ]:
+            raise RuntimeError(f"unexpected worker exchange {exchange}")
     finally:
         tmux("kill-server")
 
@@ -401,5 +514,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check(args.binary.resolve(strict=True), Path(tmp))
     print(
-        "Session setup, resume, activity, scrolling, routing, recovery and questions passed."
+        "Session setup, resume, activity, scrolling, routing, recovery, questions and workers passed."
     )

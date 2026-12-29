@@ -2,7 +2,7 @@ use std::{process::Stdio, time::Duration};
 
 use anyhow::Result;
 use impartial_narwhal::{
-    chat::{Chat, Handle},
+    chat::{Chat, Handle, Presence},
     mcp::Bridge,
     runtime::Event,
     store::Store,
@@ -15,8 +15,10 @@ use tokio::{process::Command, sync::mpsc, time::timeout};
 async fn stdio_tools_attribute_the_caller_and_respect_membership() -> Result<()> {
     timeout(Duration::from_secs(10), async {
         let tmp = tempfile::tempdir()?;
-        let config = toml::from_str(include_str!("../config.example.toml"))?;
-        let mut store = Store::create(tmp.path(), tmp.path(), config)?;
+        let config: impartial_narwhal::config::Config =
+            toml::from_str(include_str!("../config.example.toml"))?;
+        let mut store = Store::create(tmp.path(), tmp.path(), &config.human, config.profiles())?;
+        let policy = config.policy(None);
         let me = "@astra".parse()?;
         let peer: Handle = "@neon".parse()?;
         let human = store.directory().human.clone();
@@ -38,7 +40,7 @@ async fn stdio_tools_attribute_the_caller_and_respect_membership() -> Result<()>
             while let Some(event) = rx.recv().await {
                 match event {
                     Event::Tool(call) => {
-                        call.resolve(&me, &mut store);
+                        call.resolve(&me, &mut store, &policy, |_| Some(Presence::Working));
                     }
                     Event::Ask(_) => panic!("an invalid question reached the session"),
                     _ => {}
@@ -63,6 +65,18 @@ async fn stdio_tools_attribute_the_caller_and_respect_membership() -> Result<()>
             json!({"async":true, "to":"#common", "questions":[{"question":"Publish?"}]}),
         ] {
             let call = CallToolRequestParams::new("ask_question")
+                .with_arguments(args.as_object().unwrap().clone());
+            let response = client.call_tool(call).await;
+            assert!(response.is_err() || response?.is_error == Some(true));
+        }
+        for args in [
+            json!({"template":"@neon","task":"inspect","permissions":"unrestricted"}),
+            json!({"template":"@neon","task":"inspect","model":"unlisted"}),
+            json!({"template":"@neon","task":"inspect","parent":"@user"}),
+            json!({"template":"@neon","task":"inspect","name":"@user"}),
+            json!({"template":"@neon","task":"  "}),
+        ] {
+            let call = CallToolRequestParams::new("spawn_agent")
                 .with_arguments(args.as_object().unwrap().clone());
             let response = client.call_tool(call).await;
             assert!(response.is_err() || response?.is_error == Some(true));
@@ -92,6 +106,7 @@ async fn stdio_tools_attribute_the_caller_and_respect_membership() -> Result<()>
         assert!(relay.wait().await?.success());
         server.abort();
         let store = owner.await?;
+        assert!(store.directory().delegations.is_empty());
         let dm = Chat::direct("@astra".parse()?, peer)?;
         let posted = store.history(&dm, None, 10)?;
         assert_eq!(posted.len(), 1);

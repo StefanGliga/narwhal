@@ -109,7 +109,15 @@ pub(super) async fn run(
                         }
                     }
                     "item/started" => item_started(peer, &p["item"]),
-                    "item/completed" => item_completed(peer, &p["item"], &mut streamed),
+                    "item/completed" => {
+                        if let Some(turn) = p["turnId"]
+                            .as_str()
+                            .and_then(|id| turns.pending.get_mut(id))
+                        {
+                            turn.observe(&p["item"]);
+                        }
+                        item_completed(peer, &p["item"], &mut streamed);
+                    }
                     "thread/tokenUsage/updated" => {
                         let usage = &p["tokenUsage"];
                         peer.emit(Event::Usage(Usage {
@@ -219,7 +227,45 @@ async fn models(peer: &mut Peer) -> Result<Vec<String>> {
 #[derive(Default)]
 struct Turns {
     active: Option<String>,
-    messages: HashMap<String, Vec<MessageId>>,
+    pending: HashMap<String, Turn>,
+}
+
+#[derive(Default)]
+struct Turn {
+    messages: Vec<MessageId>,
+    answer: Option<String>,
+}
+
+impl Turn {
+    // Only the trailing answer counts. A provider can omit the phase, so
+    // another tool or input must invalidate even an unphased candidate.
+    fn observe(&mut self, item: &Value) {
+        self.answer = match item["type"].as_str() {
+            Some("subAgentActivity" | "contextCompaction") => return,
+            Some("agentMessage")
+                if item["delivery"].is_null()
+                    && item["questions"].as_array().is_none_or(Vec::is_empty)
+                    && (item["phase"].is_null() || item["phase"] == "final_answer") =>
+            {
+                item["text"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        };
+    }
+
+    fn finish(self, turn: &Value) -> Event {
+        let outcome = match turn["status"].as_str() {
+            Some("completed") => Outcome::Completed(self.answer),
+            Some("interrupted") => Outcome::Cancelled,
+            _ => Outcome::Failed(
+                turn["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Codex turn failed")
+                    .into(),
+            ),
+        };
+        Event::Finished(self.messages, outcome)
+    }
 }
 
 impl Turns {
@@ -238,7 +284,11 @@ impl Turns {
                 Ok(reply) => {
                     let actual = string(&reply, "/turnId")?;
                     ensure!(actual == *id, "steered an unexpected turn");
-                    self.messages.entry(actual).or_default().push(delivery.id);
+                    self.pending
+                        .entry(actual)
+                        .or_default()
+                        .messages
+                        .push(delivery.id);
                     return Ok(());
                 }
                 Err(e)
@@ -266,9 +316,10 @@ impl Turns {
         }
         let reply = peer.call("turn/start", params).await?;
         let id = string(&reply, "/turn/id")?;
-        self.messages
+        self.pending
             .entry(id.clone())
             .or_default()
+            .messages
             .push(delivery.id);
         self.active = Some(id);
         Ok(())
@@ -279,18 +330,8 @@ impl Turns {
         if self.active.as_ref() == Some(&id) {
             self.active = None;
         }
-        for message in self.messages.remove(&id).unwrap_or_default() {
-            let outcome = match turn["status"].as_str() {
-                Some("completed") => Outcome::Completed,
-                Some("interrupted") => Outcome::Cancelled,
-                _ => Outcome::Failed(
-                    turn["error"]["message"]
-                        .as_str()
-                        .unwrap_or("Codex turn failed")
-                        .into(),
-                ),
-            };
-            peer.emit(Event::Finished(message, outcome));
+        if let Some(pending) = self.pending.remove(&id) {
+            peer.emit(pending.finish(turn));
         }
         Ok(())
     }
@@ -386,4 +427,54 @@ fn item_completed(peer: &Peer, item: &Value, streamed: &mut HashSet<String>) {
         _ => return,
     };
     peer.emit(event);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_reports_only_the_last_answer_intended_for_its_caller() {
+        let completed = json!({"status":"completed"});
+        let legacy = json!({"type":"agentMessage", "text":"unphased"});
+        for item in [
+            json!({"type":"agentMessage", "phase":"commentary", "text":"progress"}),
+            json!({"type":"agentMessage", "phase":"partial_answer", "text":"partial"}),
+            json!({"type":"agentMessage", "delivery":"async", "text":"private update"}),
+            json!({"type":"agentMessage", "questions":[{"question":"Private?"}], "text":"question"}),
+            json!({"type":"mcpToolCall", "result":{"content":[{"text":"sensitive"}]}}),
+        ] {
+            let mut turn = Turn::default();
+            turn.observe(&legacy);
+            turn.observe(&item);
+            assert!(
+                matches!(
+                    turn.finish(&completed),
+                    Event::Finished(_, Outcome::Completed(None))
+                ),
+                "reported private content after {item}"
+            );
+        }
+
+        let mut turn = Turn::default();
+        turn.observe(&legacy);
+        assert!(matches!(
+            turn.finish(&completed),
+            Event::Finished(_, Outcome::Completed(Some(text))) if text == "unphased"
+        ));
+        let mut turn = Turn::default();
+        let answer = json!({"type":"agentMessage", "phase":"final_answer", "text":"finished"});
+        turn.observe(&answer);
+        turn.observe(&json!({"type":"subAgentActivity", "kind":"completed"}));
+        assert!(matches!(
+            turn.finish(&completed),
+            Event::Finished(_, Outcome::Completed(Some(text))) if text == "finished"
+        ));
+        let mut interrupted = Turn::default();
+        interrupted.observe(&answer);
+        assert!(matches!(
+            interrupted.finish(&json!({"status":"interrupted"})),
+            Event::Finished(_, Outcome::Cancelled)
+        ));
+    }
 }

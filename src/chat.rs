@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Agent;
+use crate::config::{Agent, Policy};
 
 pub type Handle = Name<'@'>;
 pub type Channel = Name<'#'>;
@@ -151,13 +151,39 @@ impl FromStr for Chat {
 }
 
 #[derive(Debug, Clone)]
+pub struct Delegation {
+    pub parent: Handle,
+    pub template: Handle,
+    pub task: MessageId,
+    pub depth: usize,
+}
+
+/// The public part of a participant's runtime state. Native thread IDs and
+/// offline diagnostics are private to the operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Presence {
+    Connecting,
+    Idle,
+    Working,
+    Stopping,
+    Offline,
+}
+
+#[derive(Debug, Clone)]
 pub struct Directory {
     pub human: Handle,
     pub agents: BTreeMap<Handle, Agent>,
+    /// A permanent record of origin, including currently detached workers.
+    pub delegations: BTreeMap<Handle, Delegation>,
     pub groups: BTreeMap<Channel, BTreeSet<Handle>>,
 }
 
 impl Directory {
+    pub fn depth(&self, agent: &Handle) -> usize {
+        self.delegations.get(agent).map_or(0, |task| task.depth)
+    }
+
     pub fn participants(&self) -> impl Iterator<Item = &Handle> {
         std::iter::once(&self.human).chain(self.agents.keys())
     }
@@ -201,7 +227,9 @@ impl Directory {
         self.attached(who)
             && match chat {
                 Chat::Direct(pair) => pair.other(who).is_some(),
-                Chat::Channel(channel) if channel == &Channel::common() => true,
+                Chat::Channel(channel) if channel == &Channel::common() => {
+                    !self.delegations.contains_key(who)
+                }
                 Chat::Channel(channel) => self.groups.get(channel).is_some_and(|m| m.contains(who)),
             }
     }
@@ -223,15 +251,55 @@ impl Directory {
             .collect())
     }
 
-    pub fn introduction(&self, agent: &Agent) -> String {
+    pub fn introduction(&self, agent: &Agent, policy: &Policy) -> String {
         let mut prompt = format!(
             "You are {} in Narwhal, a shared coding workspace. The human is {}.\nAttached agents at session start:\n",
             agent.name, self.human
         );
         for peer in self.agents.values() {
-            prompt.push_str(&format!("- {} ({})\n", peer.name, peer.model));
+            let role = self
+                .delegations
+                .get(&peer.name)
+                .map_or_else(String::new, |d| format!(", worker of {}", d.parent));
+            prompt.push_str(&format!("- {} ({}{role})\n", peer.name, peer.model));
+        }
+        if let Some(task) = self.delegations.get(&agent.name) {
+            prompt.push_str(&format!(
+                "\nYou are a temporary worker spawned by {} for task #{}. You have no access to #common. \
+                You can use DMs and groups you belong to. When you stop responding, Narwhal automatically \
+                forwards your final assistant text to {} as a DM, including on later turns. Use that final \
+                answer to report your results. Avoid also sending the same report through send_message. \
+                Keep private information from other conversations out of that answer.\n",
+                task.parent, task.task.0, task.parent,
+            ));
+        } else {
+            prompt.push_str(
+                "\nNobody is reading this chat. Talk through send_message instead. \
+                Your ordinary replies stay private.\n",
+            );
         }
         prompt.push_str(include_str!("introduction.txt"));
+        let templates = policy
+            .spawn_templates(self.depth(&agent.name))
+            .iter()
+            .map(|t| format!("{} ({})", t.name, t.model))
+            .collect::<Vec<_>>();
+        if !templates.is_empty() {
+            prompt.push_str(&format!(
+                "\nTo delegate across models, use spawn_agent(template, task, name?) on the narwhal \
+                MCP server. Choose a configured template from {}. Give a self-contained task. \
+                The worker shares the checkout and starts without your history. The call returns \
+                immediately. Continue independent work or finish silently. Final answers and failure \
+                notices arrive by DM with report_for set to the task ID. Send follow-ups by DM. \
+                Use dismiss_agent(agent) on the narwhal server to retire an idle or offline worker \
+                you no longer need.\n",
+                templates.join(", ")
+            ));
+        } else {
+            prompt.push_str(
+                "\nYou cannot spawn Narwhal workers. You may coordinate with existing agents.\n",
+            );
+        }
         if !agent.instructions.trim().is_empty() {
             prompt.push_str("\nYour additional instructions:\n");
             prompt.push_str(&agent.instructions);
@@ -246,9 +314,24 @@ pub struct MessageId(pub i64);
 
 #[derive(Debug)]
 pub enum Outcome {
-    Completed,
+    Completed(Option<String>),
     Cancelled,
     Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportKind {
+    Final,
+    Failure,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Report {
+    #[serde(rename = "report_for")]
+    pub task: MessageId,
+    #[serde(rename = "report_kind")]
+    pub kind: ReportKind,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -258,6 +341,8 @@ pub struct Message {
     pub to: String,
     pub message: String,
     pub sent_at: i64,
+    #[serde(flatten)]
+    pub report: Option<Report>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
 }

@@ -92,6 +92,7 @@ pub fn timestamp(seconds: i64, format: &str) -> String {
 enum View {
     Chat(Chat),
     Agent(Handle),
+    Archived(Handle),
 }
 
 impl View {
@@ -99,17 +100,27 @@ impl View {
         Self::Chat(Chat::common())
     }
 
+    fn activity(session: &Session, name: &Handle) -> Option<Self> {
+        if session.agents().contains_key(name) {
+            Some(Self::Agent(name.clone()))
+        } else if session.store().directory().delegations.contains_key(name) {
+            Some(Self::Archived(name.clone()))
+        } else {
+            None
+        }
+    }
+
     fn writable(&self, session: &Session) -> bool {
         let directory = session.store().directory();
         match self {
             View::Chat(chat) => directory.recipients(&directory.human, chat).is_ok(),
-            View::Agent(_) => false,
+            View::Agent(_) | View::Archived(_) => false,
         }
     }
 
     fn agent(&self, human: &Handle) -> Option<&Handle> {
         match self {
-            View::Agent(name) => Some(name),
+            View::Agent(name) | View::Archived(name) => Some(name),
             View::Chat(Chat::Direct(pair)) => pair.other(human),
             _ => None,
         }
@@ -122,7 +133,7 @@ impl View {
                 Some(peer) => peer.to_string(),
                 None => format!("{} ↔ {}", pair.members()[0], pair.members()[1]),
             },
-            Self::Agent(name) => name.to_string(),
+            Self::Agent(name) | Self::Archived(name) => name.to_string(),
         }
     }
 }
@@ -140,13 +151,25 @@ fn navigation(session: &Session) -> Result<Vec<View>> {
             name.clone(),
         )?));
     }
-    views.extend(directory.agents.keys().cloned().map(View::Agent));
+    let (workers, regular): (Vec<_>, Vec<_>) = directory
+        .agents
+        .keys()
+        .partition(|name| directory.delegations.contains_key(*name));
+    views.extend(regular.into_iter().chain(workers).cloned().map(View::Agent));
     for chat in store.direct_chats()? {
         let view = View::Chat(chat);
         if !views.contains(&view) {
             views.push(view);
         }
     }
+    views.extend(
+        directory
+            .delegations
+            .keys()
+            .filter(|name| !directory.attached(name))
+            .cloned()
+            .map(View::Archived),
+    );
     Ok(views)
 }
 
@@ -223,6 +246,28 @@ impl Ui {
         self.timeline.reset_view();
     }
 
+    fn refresh_views(&mut self, session: &Session) -> Result<()> {
+        self.nav = navigation(session)?;
+        if !self.nav.contains(&self.current) {
+            // A parent can dismiss a worker while the operator is typing its
+            // first DM. Never redirect further keystrokes to a broadcast.
+            let next = self
+                .current
+                .agent(&session.store().directory().human)
+                .and_then(|name| View::activity(session, name))
+                .unwrap_or_else(View::common);
+            self.select(next);
+        } else if matches!(self.current, View::Agent(_)) {
+            self.timeline.changed();
+        }
+        if let Some(Panel::Models(name) | Panel::Fresh(name)) = &self.panel
+            && !session.agents().contains_key(name)
+        {
+            self.panel = None;
+        }
+        Ok(())
+    }
+
     fn switch(&mut self, direction: Direction) {
         let pos = self
             .nav
@@ -275,18 +320,36 @@ impl Ui {
             self.info = Some("Request is no longer active".into());
         }
         match update {
+            Update::Spawned(worker) => {
+                self.refresh_views(session)?;
+                let task = &session.store().directory().delegations[&worker];
+                let dm = Chat::direct(task.parent.clone(), worker.clone())?;
+                self.unread.insert(View::Chat(dm), 1);
+                self.info = Some(format!(
+                    "{} spawned {worker} for task #{}",
+                    task.parent, task.task.0
+                ));
+            }
+            Update::Dismissed(worker) => {
+                self.refresh_views(session)?;
+                self.info = Some(format!("{worker} dismissed. History retained."));
+            }
             Update::Posted(chat, _) => {
+                // Posting can flush the sender's final answer and record
+                // incoming work for a recipient in the same update.
+                let watching_participant = matches!(&self.current, View::Agent(name)
+                    if session.store().directory().subscribed(name, &chat));
                 let view = View::Chat(chat);
                 if !self.nav.contains(&view) {
                     self.nav = navigation(session)?;
                 }
-                if self.current == view {
+                if self.current == view || watching_participant {
                     self.timeline.changed();
                 }
                 *self.unread.entry(view).or_default() += 1;
             }
             Update::Created(channel) => {
-                self.nav = navigation(session)?;
+                self.refresh_views(session)?;
                 self.info = Some(format!("New group  {channel}"));
             }
             Update::Streaming(_) => {}
@@ -383,9 +446,8 @@ impl Ui {
                 }
             }
             (_, KeyCode::Char('c')) if ctrl => {
-                if let Some(agent) = self.current.agent(&session.store().directory().human)
-                    && session.agents().contains_key(agent)
-                {
+                if let Some(agent) = self.current.agent(&session.store().directory().human) {
+                    ensure!(session.agents().contains_key(agent), "{agent} is detached");
                     session.interrupt(agent)?;
                     self.info = Some(format!("Interrupted {agent}"));
                 } else {
@@ -479,11 +541,9 @@ impl Ui {
                 self.select(view);
             }
             Action::Inspect(name) => {
-                ensure!(
-                    session.agents().contains_key(&name),
-                    "{name} is not attached"
-                );
-                self.select(View::Agent(name));
+                let view = View::activity(session, &name)
+                    .with_context(|| format!("{name} is not attached"))?;
+                self.select(view);
             }
             Action::Group(channel, members) => {
                 session.create_group(channel.clone(), members.into_iter().collect())?;
@@ -527,11 +587,7 @@ impl Ui {
             Action::Quit => self.quit(session),
         }
         self.drafts.entry(origin).or_default().area = editor();
-        self.nav = navigation(session)?;
-        if !self.nav.contains(&self.current) {
-            self.select(View::common());
-        }
-        Ok(())
+        self.refresh_views(session)
     }
 }
 

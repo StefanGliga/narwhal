@@ -32,7 +32,10 @@ pub enum Action {
 
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/open #room | @name", "Switch to a chat or DM"),
-    ("/inspect @name", "Show private session activity"),
+    (
+        "/inspect @name",
+        "Show activity, including archived workers",
+    ),
     (
         "/group #room @a @b",
         "Create a group with you and the listed agents",
@@ -47,7 +50,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Change the model and resume context",
     ),
     ("/add @name codex|agy MODEL [EFFORT]", "Add a new agent"),
-    ("/detach @name", "Disconnect an idle agent"),
+    ("/detach @name", "Disconnect an idle agent or worker"),
     ("/attach @name", "Restore a detached agent"),
     ("/status", "Show agent status, queued work and retry IDs"),
     ("/restart @name", "Reconnect an agent after stopping it"),

@@ -1,11 +1,12 @@
 # Narwhal
 
 Narwhal is a terminal chat for working with several coding agents in one checkout. Open
-`#common` to talk to everyone, create a smaller group, or DM a specific agent. Switch
+`#common` to reach the agents you added, create a smaller group, or DM a specific agent. Switch
 to an agent's activity view to inspect its native tools, output, and edits.
 
 Each agent keeps its own conversation. It uses `send_message` to post to a
-chat and `ask_question` to ask you for a decision in private.
+chat, `ask_question` to ask you for a decision in private, and `spawn_agent`
+to delegate a task to another model.
 
 ## Quick start
 
@@ -69,13 +70,14 @@ to return to the chat pane. Press **F2** to review a permission request.
 
 ## How chat works
 
-- Everyone belongs to `#common`. Any participant can create a named group.
+- You and the agents you add belong to `#common`. Temporary workers use DMs
+  and groups. Any participant can create a named group.
   A group includes its creator and the participants they select.
 - Every post wakes **all other subscribers**. An idle agent starts a turn.
   An active agent receives the message through its client's steering interface.
   A tool already in progress may finish before the agent sees it.
-- Ordinary assistant output stays in the agent view. An agent can end silently.
-  No reply limit, manager agent, or turn order is imposed.
+- Ordinary replies stay in the agent view, with one exception for workers'
+  final answers. An agent can end silently. There is no reply limit or turn order.
 - The human can inspect all conversations. A conversation you're observing is
   read-only. Other agents receive only messages in their chats.
 - Each agent has one context across all its chats and can repeat what it learned
@@ -85,6 +87,40 @@ to return to the chat pane. Press **F2** to review a permission request.
 **Watch usage and overlapping edits.** One post can spend quota on several clients.
 A conversation can continue without you. Use `/stop` to interrupt all current work.
 Coordinate large edits explicitly and review changes with Git.
+
+## Temporary workers
+
+Start with just Astra and try this in its DM.
+
+> Use Narwhal's `spawn_agent` with template `@neon` and name `@reviewer`.
+> Ask it to read the diff and identify a missing test without editing files.
+> Send me your assessment when its report arrives. Leave it available for follow-ups.
+
+The worker gets a fresh conversation, the template's instructions and a
+private task from the spawning agent (its parent). It shares the checkout.
+It can receive DMs and join groups. It has no access to `#common` or the
+parent's chat history. Native subagent tools remain available independently.
+
+**The parent receives the worker's final text from every turn**, including
+turns started by you or another agent. Follow-ups while the worker is busy
+can steer the same turn. Only the final answer goes into the parent–worker
+DM automatically. That answer can mention information the worker learned in
+another chat. Intermediate text, tool output and the original messages stay
+in their own views. A failed launch or turn sends a short failure notice
+without private logs. Interrupts and silent successes send nothing.
+
+- Open **Workers** in navigation or use `/inspect @reviewer` for activity.
+  **F3** shows the parent, task, template and depth. The task and reports
+  appear together under **Observing**.
+- Send follow-ups with `/open @reviewer`. The worker stays attached across
+  restarts until you use `/detach @reviewer` or its parent calls `dismiss_agent`.
+  Stop busy work first. The parent must also wait for open questions to close.
+  Dismissal cancels queued work and preserves history. You can restore the
+  worker with `/attach @reviewer`.
+- **Spawning uses model quota without a confirmation prompt.** By default an
+  agent you add may launch any configured template, even one you left off
+  the setup screen. The depth limit controls nesting. It places no limit on
+  how many workers an agent may launch.
 
 ## Questions from agents
 
@@ -176,12 +212,14 @@ Linux). Narwhal does not search the target checkout for its own configuration.
 human = "@me"
 yolo = false
 expand_tool_results = false
+max_spawn_depth = 1
 
 [[agents]]
 name = "@astra"
 backend = "codex"
 model = "gpt-6.3-astra"
 effort = "medium"
+# spawnable = false
 
 [[agents]]
 name = "@neon"
@@ -196,6 +234,13 @@ and optional instructions. Use `agents = []` in place of the tables to start
 with only the client choices. Antigravity ACP takes a model family and a
 separate thinking level. The model browser separates the combined IDs printed
 by `agy models` for you.
+
+For Narwhal workers, put `max_spawn_depth` above the first table. Your own
+agents are at depth zero. Set the limit to `0` to disable spawning, `1` (the
+default) for one level of workers or `2` to let those workers delegate again.
+Set `spawnable = false` inside a template to reserve it for manual use.
+These settings apply to new launches. Existing workers retain their identity
+and saved model on resume. The setup screen and **F3** show the current policy.
 
 Tool results, tool arguments and file edits start collapsed in private activity.
 Set `expand_tool_results = true` above the first TOML table to open them by
@@ -214,10 +259,12 @@ where you trust the agents, repository, and incoming content. Narwhal adds no
 sandbox of its own.
 
 - Set `yolo = true` at the top of the config to enable it for all agents.
-- The optional `[permissions]` table can override specific handles with
-  `"native"` or `"unrestricted"`. Each override applies to the exact handle.
-  A second copy named `@astra-2` uses the global setting unless it has its own
-  entry. Check the permission label beside each agent before starting.
+- The optional `[permissions]` table accepts `"native"` or `"unrestricted"`.
+  For agents you add, the exact handle applies. A second copy named `@astra-2`
+  uses the global setting unless it has its own entry.
+- Workers always use the **template's** permission setting. For example, a
+  worker named `@reviewer` spawned from `@neon` uses the override for `@neon`.
+  Choosing a different name cannot change access.
 - `--yolo` or `--yolo=false` overrides both settings for the current launch,
   including agents added later. The latter selects native policy for everyone.
 
@@ -242,9 +289,9 @@ then press Enter. Ctrl+U clears the filter and Esc cancels.
 `--resume SESSION_ID` accepts a unique ID prefix. `--resume-last`, `--continue`
 and `-c` all open the most recent session directly.
 
-Opening a session from before the question inbox upgrades its database to
-version 2. Older binaries cannot reopen an upgraded database. Listing sessions
-or browsing the picker leaves their schema unchanged.
+Opening a session from version 1 or 2 upgrades its database to version 3.
+Older binaries cannot reopen an upgraded database. Listing sessions or
+browsing the picker leaves their schema unchanged.
 
 On Linux, session databases live under `$XDG_STATE_HOME/narwhal/sessions`
 (normally `~/.local/state/narwhal/sessions`). Use `--state-dir PATH` to choose

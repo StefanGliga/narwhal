@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ use super::{
     Event, Input, Usage,
     rpc::{self, Peer, Step, string},
 };
-use crate::chat::Outcome;
+use crate::chat::{MessageId, Outcome};
 use crate::config::{Agent, Backend, Permissions};
 
 pub(super) fn command(permissions: Permissions) -> Command {
@@ -90,50 +90,86 @@ pub(super) async fn run(
         peer.emit(Event::Log("Reasoning levels", levels.join(" ")));
     }
 
-    // ACP completes session/prompt only after generation. Sending a second
-    // request while one is pending is how Antigravity steers the active turn.
-    let mut prompts = BTreeMap::new();
+    let mut turn = Turn::default();
     loop {
         match peer.next().await? {
             Step::Input(Input::Deliver(delivery)) => {
                 let params =
                     json!({"sessionId": session, "prompt": delivery.content(Backend::Agy)});
                 let id = peer.send("session/prompt", params).await?;
-                prompts.insert(id, delivery.id);
+                turn.pending.insert(id);
+                turn.messages.push(delivery.id);
+                turn.answer = LastMessage::default();
             }
             Step::Input(Input::Interrupt) => {
                 peer.notify("session/cancel", json!({"sessionId": session}))
                     .await?;
             }
             Step::Notice(method, p) if method == "session/update" && p["sessionId"] == session => {
-                update(peer, &p["update"]);
+                update(peer, &p["update"], &mut turn.answer);
             }
             Step::Notice(_, _) => {}
             Step::Reply(id, result) => {
-                let message = prompts.remove(&id).context("unexpected ACP response")?;
-                match result {
-                    Ok(reply) => {
-                        if let Some(total) = reply["usage"]["totalTokens"].as_u64() {
-                            peer.emit(Event::Usage(Usage {
-                                total: Some(total),
-                                ..Usage::default()
-                            }));
-                        }
-                        let outcome = match reply["stopReason"].as_str() {
-                            Some("end_turn") => Outcome::Completed,
-                            Some("cancelled") => Outcome::Cancelled,
-                            _ => Outcome::Failed(format!(
-                                "Antigravity stopped: {}",
-                                reply["stopReason"]
-                            )),
-                        };
-                        peer.emit(Event::Finished(message, outcome));
-                    }
-                    Err(e) => peer.emit(Event::Finished(message, Outcome::Failed(e.to_string()))),
+                if let Ok(reply) = &result
+                    && let Some(total) = reply["usage"]["totalTokens"].as_u64()
+                {
+                    peer.emit(Event::Usage(Usage {
+                        total: Some(total),
+                        ..Usage::default()
+                    }));
+                }
+                if let Some(event) = turn.reply(id, result)? {
+                    peer.emit(event);
                 }
             }
         }
     }
+}
+
+/// On steering, Antigravity can acknowledge an earlier prompt with end_turn
+/// while still generating tool calls and output. All overlapping prompts
+/// belong to one turn. An error leaves its combined effects uncertain.
+#[derive(Default)]
+struct Turn {
+    pending: BTreeSet<u64>,
+    messages: Vec<MessageId>,
+    answer: LastMessage,
+    failure: Option<String>,
+}
+
+impl Turn {
+    fn reply(&mut self, id: u64, result: Result<Value, rpc::Failure>) -> Result<Option<Event>> {
+        ensure!(self.pending.remove(&id), "unexpected ACP response");
+        let cancelled = match result {
+            Ok(reply) if reply["stopReason"] == "end_turn" => false,
+            Ok(reply) if reply["stopReason"] == "cancelled" => true,
+            Ok(reply) => {
+                self.failure = Some(format!("Antigravity stopped: {}", reply["stopReason"]));
+                false
+            }
+            Err(error) => {
+                self.failure = Some(error.to_string());
+                false
+            }
+        };
+        if !self.pending.is_empty() {
+            return Ok(None);
+        }
+        let turn = std::mem::take(self);
+        let outcome = match turn.failure {
+            Some(error) => Outcome::Failed(error),
+            None if cancelled => Outcome::Cancelled,
+            None => Outcome::Completed(Some(turn.answer.text)),
+        };
+        Ok(Some(Event::Finished(turn.messages, outcome)))
+    }
+}
+
+/// ACP streams text in chunks without a final-answer flag.
+#[derive(Default)]
+struct LastMessage {
+    id: Option<String>,
+    text: String,
 }
 
 fn option<'a>(config: &'a Value, key: &str) -> Result<&'a Value> {
@@ -154,19 +190,30 @@ fn values(config: &Value, key: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-fn update(peer: &Peer, u: &Value) {
+fn update(peer: &Peer, u: &Value, answer: &mut LastMessage) {
     match u["sessionUpdate"].as_str() {
-        Some("agent_message_chunk" | "agent_thought_chunk") => {
-            let label = if u["sessionUpdate"] == "agent_message_chunk" {
-                "Assistant"
-            } else {
-                "Summary"
-            };
+        Some("agent_message_chunk") => {
+            let id = u["messageId"].as_str();
+            if answer.id.as_deref() != id {
+                if !answer.text.is_empty() {
+                    peer.emit(Event::Flush);
+                }
+                answer.id = id.map(str::to_owned);
+                answer.text.clear();
+            }
             if let Some(text) = u["content"]["text"].as_str() {
-                peer.emit(Event::Delta(label, text.to_owned()));
+                answer.text.push_str(text);
+                peer.emit(Event::Delta("Assistant", text.to_owned()));
+            }
+        }
+        Some("agent_thought_chunk") => {
+            *answer = LastMessage::default();
+            if let Some(text) = u["content"]["text"].as_str() {
+                peer.emit(Event::Delta("Summary", text.to_owned()));
             }
         }
         Some("tool_call" | "tool_call_update") => {
+            *answer = LastMessage::default();
             if u["sessionUpdate"] == "tool_call"
                 && let Some(title) = u["title"].as_str()
             {
@@ -193,7 +240,10 @@ fn update(peer: &Peer, u: &Value) {
                 peer.emit(Event::Warning(format!("Tool failed: {}", u["rawOutput"])));
             }
         }
-        Some("plan") => peer.emit(Event::Log("Plan", u["entries"].to_string())),
+        Some("plan") => {
+            *answer = LastMessage::default();
+            peer.emit(Event::Log("Plan", u["entries"].to_string()));
+        }
         Some("usage_update") => peer.emit(Event::Usage(Usage {
             used: u["used"].as_u64(),
             capacity: u["size"].as_u64(),

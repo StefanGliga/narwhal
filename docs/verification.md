@@ -22,7 +22,9 @@ actual MCP relay and checks the user-visible results.
 
 - [Conversation tests](../tests/conversations.rs) cover membership, sender
   exclusion, DM ordering, image persistence, detach and reattach, session
-  locking, permission precedence, and recovery with unfinished work.
+  locking, permission precedence and recovery with unfinished work. They also
+  exercise private tasks, nested delegation through detached ancestors and
+  reporting when the next turn starts before the previous completion arrives.
 - [MCP tests](../tests/mcp.rs) run an MCP client against the compiled stdio
   bridge. A posted DM must appear in storage under the correct sender.
   Forged senders and posts outside the caller's groups must fail.
@@ -40,6 +42,13 @@ actual MCP relay and checks the user-visible results.
   The questions scenario checks a blocking batch alongside another agent's
   native approval, an async answer after resume, steering a busy agent, and
   cancellation by both MCP notification and connection loss.
+  The worker scenario checks template restrictions, alias permissions, group
+  participation, steering and follow-up after resume. It verifies a failed
+  launch and a failed turn, private diagnostics and archived activity. It
+  rejects a busy worker's dismissal by its parent and an idle worker's
+  dismissal by a peer. It also checks that dismissing a worker mid-draft
+  preserves the private draft on reattachment, then reads the parent–worker
+  DM from SQLite.
   One peer writes a file and exits before acknowledging a turn. The check
   inspects that file after restart and after using the explicit retry command
   shown by the UI.
@@ -70,6 +79,7 @@ A client's own defaults may already grant broad access.
 | Scenario | Evidence |
 | --- | --- |
 | Unused session | Both clients reconnect after a prompt-free launch |
+| Cross-model workers | Each client spawns a worker on the other client. Each private exchange contains only the task and its linked final answer. Common stays empty. |
 | Narwhal questions | Codex waits for an MCP answer and Antigravity gets a deferred DM. Only the correct agent returns each code word. |
 | DM relay and resume | The user gets the code word from the second agent, common stays empty, then both agents recall it after reopening |
 | Agent-created group | The creator and invited peer exchange a request, the human remains outside the group and gets the requested DM |

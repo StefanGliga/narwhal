@@ -82,7 +82,7 @@ pub enum Event {
         native_id: String,
         models: Vec<String>,
     },
-    Finished(MessageId, Outcome),
+    Finished(Vec<MessageId>, Outcome),
     Request(Request),
     Resolved(RequestId),
     Log(&'static str, String),

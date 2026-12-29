@@ -11,17 +11,23 @@ yolo = false
 # Click an entry to toggle its details in the current session.
 expand_tool_results = false
 
-# Optional exceptions by handle, including agents added from the TUI.
+# Your agents are at depth 0. They can spawn workers without confirmation.
+# Set 0 to disable Narwhal spawning, or 2 to allow workers to spawn too.
+max_spawn_depth = 1
+
+# Optional exceptions by handle. Workers use their template's handle here.
 # [permissions]
 # "@neon" = "unrestricted"
 # "@astra" = "native"
 
 # Each template can be added more than once with its own handle.
+# Set spawnable = false inside any template to reserve it for manual use.
 [[agents]]
 name = "@astra"
 backend = "codex"
 model = "gpt-6.3-astra"
 effort = "medium"
+# spawnable = false
 
 [[agents]]
 name = "@neon"
