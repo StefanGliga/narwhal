@@ -1,0 +1,135 @@
+use std::collections::BTreeSet;
+
+use anyhow::Result;
+use impartial_narwhal::{
+    chat::{Chat, Handle},
+    config::Config,
+    store::{Image, Store},
+};
+
+fn setup() -> Result<(tempfile::TempDir, Store)> {
+    let dir = tempfile::tempdir()?;
+    let mut config: Config = toml::from_str(include_str!("../config.example.toml"))?;
+    let mut third = config.agents[0].clone();
+    third.name = "@third".parse()?;
+    config.agents.push(third);
+    let store = Store::create(dir.path(), dir.path(), config)?;
+    Ok((dir, store))
+}
+
+fn handle(s: &str) -> Handle {
+    s.parse().unwrap()
+}
+
+#[test]
+fn delivery_follows_subscriptions_and_never_echoes_to_the_sender() -> Result<()> {
+    let (_dir, mut store) = setup()?;
+    let astra = handle("@astra");
+    let neon = handle("@neon");
+    let third = handle("@third");
+    let user = handle("@user");
+    let common = Chat::common();
+    store.post(&user, &common, "work", &[])?;
+    store.post(&astra, &common, "progress", &[])?;
+    store.create_group(&neon, "#dev".parse()?, BTreeSet::from([astra.clone()]))?;
+    let dev = store.directory().address(&astra, "#dev")?;
+    store.post(&astra, &dev, "question", &[])?;
+    let dm = store.directory().address(&neon, "@astra")?;
+    store.post(&neon, &dm, "answer", &[])?;
+    assert!(store.directory().address(&third, "#dev").is_err());
+    assert!(store.directory().address(&third, "@astra+@neon").is_err());
+    assert!(store.post(&user, &dm, "intrude", &[]).is_err());
+    assert!(store.post(&third, &dev, "intrude", &[]).is_err());
+
+    let inbox = |who| -> Result<Vec<_>> {
+        Ok(store.pending(who)?.into_iter().map(|m| m.message).collect())
+    };
+    assert_eq!(inbox(&astra)?, ["work", "answer"]);
+    assert_eq!(inbox(&neon)?, ["work", "progress", "question"]);
+    assert_eq!(inbox(&third)?, ["work", "progress"]);
+    Ok(())
+}
+
+#[test]
+fn a_dm_is_one_ordered_history_from_either_side_even_after_resume() -> Result<()> {
+    let (dir, mut store) = setup()?;
+    let a = handle("@astra");
+    let n = handle("@neon");
+    let dm = store.directory().address(&a, "@Neon")?;
+    let image = Image {
+        name: "sample.png".into(),
+        mime: "image/png".into(),
+        data: vec![4, 5, 6],
+    };
+    let first = store.post(&a, &dm, "look", &[image])?.id;
+    let second = store.post(&n, &dm, "seen", &[])?.id;
+    let id = store.id;
+    drop(store);
+    let store = Store::resume(dir.path(), dir.path(), "latest")?;
+    assert_eq!(store.id, id);
+    let from_neon = store.directory().address(&n, "@astra")?;
+    let recent = store.history(&from_neon, None, 1)?;
+    assert_eq!(recent[0].id, second);
+    assert_eq!(recent[0].to, "@astra");
+    let previous = store.history(&from_neon, Some(second), 20)?;
+    assert_eq!(previous.len(), 1);
+    assert_eq!(previous[0].id, first);
+    assert_eq!(previous[0].from, a);
+    assert_eq!(previous[0].to, "@neon");
+    assert_eq!(store.images(first)?[0].data, [4, 5, 6]);
+    Ok(())
+}
+
+#[test]
+fn restarting_recovers_unsent_work_and_requires_consent_to_repeat_uncertain_work() -> Result<()> {
+    let (dir, mut store) = setup()?;
+    let a = handle("@astra");
+    store.bind_native(&a, "thread-1")?;
+    let first = store
+        .post(&handle("@user"), &Chat::common(), "first", &[])?
+        .id;
+    store.dispatch(&a, first)?;
+    store.complete(&a, first)?;
+    let active = store
+        .post(&handle("@user"), &Chat::common(), "act", &[])?
+        .id;
+    store.dispatch(&a, active)?;
+    let queued = store
+        .post(&handle("@user"), &Chat::common(), "wait", &[])?
+        .id;
+    assert!(Store::resume(dir.path(), dir.path(), "latest").is_err());
+    drop(store);
+
+    let store = Store::resume(dir.path(), dir.path(), "latest")?;
+    assert_eq!(store.native(&a)?.id.as_deref(), Some("thread-1"));
+    assert!(store.native(&a)?.introduced);
+    assert_eq!(store.uncertain(&a)?, [active]);
+    let pending = || -> Result<Vec<_>> { Ok(store.pending(&a)?.iter().map(|m| m.id).collect()) };
+    assert_eq!(pending()?, [queued]);
+    assert!(store.retry(&a, first).is_err());
+    store.retry(&a, active)?;
+    assert_eq!(pending()?, [active, queued]);
+    Ok(())
+}
+
+#[test]
+fn detached_agents_keep_their_identity_without_getting_new_work() -> Result<()> {
+    let (dir, mut store) = setup()?;
+    let a = handle("@astra");
+    let n = handle("@neon");
+    let old = store.directory().agents[&a].clone();
+    store.bind_native(&a, "thread-2")?;
+    store.detach(&a)?;
+    assert!(store.add_agent(old).is_err());
+    store.post(&n, &Chat::common(), "before", &[])?;
+    drop(store);
+
+    let mut store = Store::resume(dir.path(), dir.path(), "latest")?;
+    store.attach(&a)?;
+    assert_eq!(store.native(&a)?.id.as_deref(), Some("thread-2"));
+    let after = store.post(&n, &Chat::common(), "after", &[])?.id;
+    let inbox = store.pending(&a)?;
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].id, after);
+    Ok(())
+}

@@ -1,0 +1,17 @@
+# Copy to ~/.config/narwhal/config.toml or pass --config PATH.
+# Used when creating a conversation. Resuming restores its saved agent profiles.
+human = "@user"
+
+[[agents]]
+name = "@astra"
+backend = "codex"
+model = "gpt-6.3-astra"
+effort = "medium"
+
+[[agents]]
+name = "@neon"
+backend = "agy"
+model = "gemini-4-neon"
+effort = "high"
+# permissions = "unrestricted"  # Only for workspaces you fully trust.
+# instructions = "Focus on testing the proposed solution."
