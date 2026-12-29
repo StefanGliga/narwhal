@@ -1,6 +1,10 @@
 mod ui;
 
-use std::{io::IsTerminal, path::PathBuf};
+use std::{
+    ffi::OsStr,
+    io::IsTerminal,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -14,7 +18,7 @@ struct Cli {
     cwd: PathBuf,
     /// Disable native permission checks for all agents on this launch, including on resume.
     /// Use --yolo=false to force native permissions. Only enable in trusted workspaces.
-    #[arg(long,num_args=0..=1,require_equals=true,default_missing_value="true")]
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     yolo: Option<bool>,
     /// Read permissions and the initial roster from a TOML file.
     #[arg(long)]
@@ -54,8 +58,8 @@ fn main() -> Result<()> {
         .canonicalize()
         .with_context(|| format!("opening {}", cli.cwd.display()))?;
     ensure!(cwd.is_dir(), "{} is not a directory", cwd.display());
-    let root = match cli.state_dir {
-        Some(dir) => dir,
+    let root = match &cli.state_dir {
+        Some(dir) => dir.clone(),
         None => dirs::state_dir()
             .or_else(dirs::data_local_dir)
             .context("no state directory, pass --state-dir")?
@@ -88,8 +92,8 @@ fn main() -> Result<()> {
     );
     let config = Config::load(cli.config.as_deref())?;
     let policy = config.policy(cli.yolo);
-    let store = match cli.resume {
-        Some(prefix) => Store::resume(&root, &cwd, &prefix)?,
+    let store = match &cli.resume {
+        Some(prefix) => Store::resume(&root, &cwd, prefix)?,
         None => Store::create(&root, &cwd, config)?,
     };
     let id = store.id.simple();
@@ -102,6 +106,68 @@ fn main() -> Result<()> {
         let closed = session.shutdown().await;
         outcome.and(closed)
     });
-    eprintln!("Resume here with narwhal --resume {id}");
+    let hint = std::env::args_os()
+        .next()
+        .and_then(|bin| cli.resume_command(&bin, id.to_string()));
+    match hint {
+        Some(command) => eprintln!("Resume here with {command}"),
+        None => eprintln!("Saved session {id}"),
+    }
     result
+}
+
+impl Cli {
+    fn resume_command(&self, bin: &OsStr, id: String) -> Option<String> {
+        let mut words = vec![bin.to_str()?.to_owned(), "--resume".to_owned(), id];
+        if self.cwd != Path::new(".") {
+            words.push(format!("--cwd={}", self.cwd.to_str()?));
+        }
+        if let Some(root) = &self.state_dir {
+            words.push(format!("--state-dir={}", root.to_str()?));
+        }
+        if let Some(config) = &self.config {
+            words.push(format!("--config={}", config.to_str()?));
+        }
+        // Never turn a one-off opt-in into a persistent command. Preserve an
+        // explicit opt-out, even when the config enables unrestricted access.
+        if self.yolo == Some(false) {
+            words.push("--yolo=false".into());
+        }
+        if words.iter().any(|s| s.contains(char::is_control)) {
+            return None;
+        }
+        shlex::try_join(words.iter().map(String::as_str)).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn resume_hint_round_trips_checkout_paths_and_never_repeats_yolo() {
+        for flag in ["--yolo", "--yolo=false"] {
+            let initial = Cli::parse_from([
+                "narwhal",
+                flag,
+                "-C",
+                "another repo",
+                "--state-dir",
+                "saves & copies",
+                "--config",
+                "a'b.toml",
+            ]);
+            let hint = initial
+                .resume_command(OsStr::new("path with spaces/narwhal"), "123abc".into())
+                .unwrap();
+            let resumed = Cli::parse_from(shlex::split(&hint).unwrap());
+            assert_eq!(resumed.cwd, initial.cwd);
+            assert_eq!(resumed.state_dir, initial.state_dir);
+            assert_eq!(resumed.config, initial.config);
+            assert_eq!(resumed.resume.as_deref(), Some("123abc"));
+            assert_eq!(
+                resumed.yolo,
+                if flag == "--yolo" { None } else { Some(false) }
+            );
+        }
+    }
 }
