@@ -18,10 +18,10 @@ impl Terminal {
         loop {
             let rows = picker.matches(&catalog.sessions);
             self.screen.draw(|frame| picker.draw(frame, cwd, &rows))?;
-            let Some(event) = self.event().await? else {
+            let Some(event) = self.startup_event().await? else {
                 return Ok(None);
             };
-            if matches!(event, Event::Key(key) if quit(key) || key.code == KeyCode::Esc) {
+            if matches!(event, Event::Key(key) if key.code == KeyCode::Esc) {
                 return Ok(None);
             }
             if picker.resume.is_empty() {
@@ -86,7 +86,7 @@ impl Picker {
 
     fn draw(&mut self, frame: &mut Frame, cwd: &Path, rows: &[&Summary]) {
         self.resume = Rect::default();
-        let Some(body) = page(frame, "Resume session", cwd) else {
+        let Some(body) = page(frame, "Resume session", cwd, 26) else {
             return;
         };
         let [query, list, detail, footer] =

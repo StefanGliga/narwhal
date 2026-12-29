@@ -20,7 +20,7 @@ struct Cli {
     /// Use --yolo=false to force native permissions. Only enable in trusted workspaces.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     yolo: Option<bool>,
-    /// Read permissions and the initial roster from a TOML file.
+    /// Read agent templates, permissions and display options from a TOML file.
     #[arg(long)]
     config: Option<PathBuf>,
     /// Choose a saved session in this checkout, or resume an ID or unique prefix.
@@ -125,7 +125,12 @@ fn main() -> Result<()> {
     let result = rt.block_on(async {
         let mut terminal = ui::Terminal::new()?;
         let store = match start {
-            Start::New => Store::create(&root, &cwd, config)?,
+            Start::New => {
+                let Some(agents) = terminal.new_session(&cwd, &config, &policy).await? else {
+                    return Ok(());
+                };
+                Store::create(&root, &cwd, Config { agents, ..config })?
+            }
             Start::Pick(catalog) => {
                 let Some(store) = terminal.pick(&cwd, &catalog).await? else {
                     return Ok(());

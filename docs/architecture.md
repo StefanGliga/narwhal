@@ -18,6 +18,24 @@ Agents run concurrently in the same working directory. No agent is the leader.
            native CLI ── stdio MCP relay
 ```
 
+## Starting a session
+
+The [setup screens](../src/ui/startup/) and chat share a terminal and one
+input stream. For a new conversation, the configured profiles are reusable
+templates. The working list starts empty and lives in memory until Start.
+Only the selected profiles go to SQLite. Each unique handle gets its own
+runtime, even when several profiles use the same model.
+
+The [model browser](../src/runtime/models.rs) queries `codex debug models`
+or `agy models` on demand. These commands can contact the provider without
+creating a coding thread. The editor accepts manual input when the list is
+unavailable. The native client still checks the selection at launch.
+
+The [catalog](../src/store/catalog.rs) reads summaries for the canonical
+checkout. The picker acquires the session lock only after confirmation.
+Resuming skips setup and uses the saved profiles. Display and permission
+settings come from the current launch.
+
 ## Follow a message
 
 1. The composer parses user commands in [ui/commands.rs](../src/ui/commands.rs).

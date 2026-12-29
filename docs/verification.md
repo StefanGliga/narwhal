@@ -28,7 +28,10 @@ actual MCP relay and checks the user-visible results.
   Forged senders and posts outside the caller's groups must fail.
 - [Terminal unit tests](../src/ui/tests.rs) exercise keyboard navigation,
   isolated drafts, observation rights and scrollback using Ratatui's test backend.
-- [The tmux check](../tests/terminal/check.py) covers a private group handoff,
+- [The tmux check](../tests/terminal/check.py) cancels setup, starts from
+  templates, adds multiple copies and selects a model and effort through the
+  scripted client. It verifies the saved profiles in SQLite, the unchanged
+  template file and a separate DM from each agent. It covers a private group handoff,
   approvals, cancellation, resize and reopening. It checks the picker and
   continuation against two distinct conversations, verifies mouse reporting
   and scrolls a single long post in both directions with the wheel and by

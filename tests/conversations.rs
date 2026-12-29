@@ -22,6 +22,19 @@ fn handle(s: &str) -> Handle {
 }
 
 #[test]
+fn repeated_long_names_stay_distinct_and_round_trip_as_handles() -> Result<()> {
+    let template = handle(&format!("@{}", "a".repeat(32)));
+    let mut roster = BTreeSet::from([template.clone()]);
+    // Cross the boundary to two-digit suffixes with no room left in the name.
+    for _ in 0..10 {
+        let copy = template.available(|h| roster.contains(h));
+        assert_eq!(copy.to_string().parse::<Handle>()?, copy);
+        assert!(roster.insert(copy));
+    }
+    Ok(())
+}
+
+#[test]
 fn delivery_follows_subscriptions_and_never_echoes_to_the_sender() -> Result<()> {
     let (_dir, mut store) = setup()?;
     let astra = handle("@astra");

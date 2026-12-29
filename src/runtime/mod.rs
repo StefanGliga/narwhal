@@ -3,6 +3,7 @@
 
 mod agy;
 mod codex;
+mod models;
 mod request;
 mod rpc;
 
@@ -30,6 +31,7 @@ use crate::{
     store::{Image, NativeSession},
 };
 
+pub use models::{Model, available_models};
 pub use request::{Request, RequestId};
 
 fn diff(before: &str, after: &str) -> String {

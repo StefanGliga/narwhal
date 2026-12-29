@@ -1,8 +1,12 @@
+mod editor;
+mod models;
 mod picker;
+mod roster;
 
 use std::path::Path;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
+use impartial_narwhal::config::Backend;
 use ratatui::{
     Frame,
     layout::{
@@ -14,9 +18,16 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 
-use super::{ACCENT, QUIET, SELECTED, Terminal, WARN, plain, timestamp};
+use super::{ACCENT, QUIET, RULE, SELECTED, Terminal, WARN, plain, timestamp};
 
-fn page(frame: &mut Frame, title: &str, cwd: &Path) -> Option<Rect> {
+fn client(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Codex => "Codex",
+        Backend::Agy => "Antigravity",
+    }
+}
+
+fn page(frame: &mut Frame, title: &str, cwd: &Path, max_height: u16) -> Option<Rect> {
     let area = frame.area();
     if area.width < 32 || area.height < 9 {
         frame.render_widget(
@@ -31,7 +42,7 @@ fn page(frame: &mut Frame, title: &str, cwd: &Path) -> Option<Rect> {
             horizontal: if area.width >= 64 { 3 } else { 1 },
             vertical: u16::from(area.height >= 18),
         })
-        .centered(Max(100), Max(32));
+        .centered(Max(100), Max(max_height));
     let [heading, path, _, body] = Layout::vertical([
         Length(1),
         Length(1),
@@ -50,8 +61,15 @@ fn page(frame: &mut Frame, title: &str, cwd: &Path) -> Option<Rect> {
     Some(body)
 }
 
-fn quit(key: KeyEvent) -> bool {
-    key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('q' | 'c'))
+impl Terminal {
+    async fn startup_event(&mut self) -> anyhow::Result<Option<Event>> {
+        let event = self.event().await?;
+        Ok(event.filter(|event| {
+            !matches!(event, Event::Key(key)
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('q' | 'c')))
+        }))
+    }
 }
 
 fn click(event: &Event, area: Rect) -> bool {
@@ -90,6 +108,8 @@ impl Menu {
                 0,
                 if active {
                     "▸ ".fg(ACCENT)
+                } else if index == self.selected {
+                    "› ".fg(QUIET)
                 } else {
                     "  ".into()
                 },
@@ -132,4 +152,24 @@ impl Menu {
         };
         true
     }
+}
+
+fn toolbar<T>(
+    frame: &mut Frame,
+    mut row: Rect,
+    actions: &mut Vec<(Rect, T)>,
+    items: impl IntoIterator<Item = (T, &'static str, Color)>,
+) -> Rect {
+    for (action, label, color) in items {
+        let line = Line::from(label).bg(color).fg(Color::Black).bold();
+        let width = u16::try_from(line.width())
+            .unwrap_or(row.width)
+            .min(row.width);
+        let area = Rect { width, ..row };
+        frame.render_widget(line, area);
+        actions.push((area, action));
+        row.x = area.right().saturating_add(1).min(row.right());
+        row.width = row.width.saturating_sub(width + 1);
+    }
+    row
 }

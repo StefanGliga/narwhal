@@ -149,10 +149,17 @@ def prompt(chat, text):
             "unrestricted" if "--dangerously-skip-permissions" in sys.argv else "native"
         )
         chat.post("@operator", f"running with {mode} permissions")
+    elif "separate conversation" in text:
+        roster = chat.tool("list_chats")
+        chat.post(roster["human"], f"acknowledged as {roster['you']}")
     return "end_turn"
 
 
 def main():
+    if sys.argv[1:] == ["models"]:
+        print("test-high\tTest (High)")
+        print("test-low\tTest (Low)")
+        return
     chat = None
     first = False
     try:
@@ -175,19 +182,26 @@ def main():
                             "type": "select",
                             "currentValue": "test",
                             "options": [{"value": "test", "name": "Test"}],
-                        }
+                        },
+                        {
+                            "id": "thought_level",
+                            "type": "select",
+                            "currentValue": "high",
+                            "options": [{"value": "high"}, {"value": "low"}],
+                        },
                     ],
                 }
             elif method == "session/prompt":
                 text = params["prompt"][0]["text"]
-                roster = all(
-                    tag in text
-                    for tag in ("@operator", "@alpha", "@beta", "send_message")
-                )
-                if roster != first:
+                if ("send_message" in text) != first:
                     raise RuntimeError(
                         "first user input must contain the roster and tool guidance exactly once"
                     )
+                if first:
+                    roster = chat.tool("list_chats")
+                    names = [roster["human"], *(a["name"] for a in roster["agents"])]
+                    if any(name not in text for name in names):
+                        raise RuntimeError("incomplete roster in first input")
                 first = False
                 result = {"stopReason": prompt(chat, text)}
             else:

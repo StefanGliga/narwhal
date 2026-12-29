@@ -2,8 +2,10 @@
 """Drive a real TTY, SQLite session, MCP server, and scripted ACP clients offline."""
 
 import argparse
+import json
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -115,7 +117,24 @@ model = "test"
         "echo SHELL_READY; cat",
     )
     try:
+        templates = config.read_text()
+        open_window()
+        expect("New session")
+        tmux("send-keys", "1", "1")
+        click(expect("@alpha-2"), "+ Codex")
+        # Codex is absent from the test PATH. A failed lookup must leave the
+        # model field editable, including when there are no matching presets.
+        expect("Add agent")
+        type_line("custom-model-id")
+        expect("custom-model-id", absent="Add agent")
+        tmux("send-keys", "Escape")
+        expect("SHELL_READY")
+        if list((root / "state").glob("*/session.sqlite3")):
+            raise RuntimeError("cancelled setup created a session")
+
         open_window("--yolo")
+        expect("New session", absent="@alpha-2")
+        tmux("send-keys", "1", "2", "s")
         expect("2/2 online")
         type_line("/open @alpha")
         type_line("begin handoff")
@@ -156,22 +175,62 @@ model = "test"
 
         original = next((root / "state").iterdir()).name
         open_window()
-        expect("2/2 online")
+        expect("New session")
+        tmux("send-keys", "1", "d", "d")
+        expect("@alpha-3")
+        tmux("send-keys", "Delete")
+        click(expect("@alpha-2", absent="@alpha-3"), "+ Antigravity")
+        expect("Enter Select")
+        tmux("send-keys", "Left", "Enter")
+        expect("Add agent")
+        type_line("ALPHA")
+        expect("already in use")
+        tmux("send-keys", "C-u")
+        type_line("Scout")
+        click(expect("@scout", absent="Add agent"), "S Start")
+        expect("3/3 online")
         type_line("separate conversation")
-        expect("separate conversation")
+        for name in ("@alpha", "@alpha-2", "@scout"):
+            type_line(f"/open {name}")
+            expect(f"acknowledged as {name}")
         close()
 
+        if config.read_text() != templates:
+            raise RuntimeError("session choices modified the template file")
+        (other,) = (d for d in (root / "state").iterdir() if d.name != original)
+        with sqlite3.connect(other / "session.sqlite3") as db:
+            profiles = {
+                name: json.loads(profile)
+                for name, profile in db.execute("SELECT name, profile FROM agents")
+            }
+        if set(profiles) != {"@alpha", "@alpha-2", "@scout"}:
+            raise RuntimeError(f"unexpected saved roster {profiles}")
+        custom = profiles["@scout"]
+        if (custom["backend"], custom["model"], custom["effort"]) != (
+            "agy",
+            "test",
+            "high",
+        ):
+            raise RuntimeError(f"wrong model selection {custom}")
+
         open_window("-c")
-        expect("2/2 online")
+        expect("3/3 online")
         expect("separate conversation")
         close()
 
         config.write_text("expand_tool_results = true\n" + config.read_text())
+        open_window("--resume", original)
+        expect("2/2 online")
         open_window("--resume")
         expect("begin handoff")
         expect("separate conversation")
         tmux("send-keys", "-l", "handoff")
         expect("begin handoff", absent="separate conversation")
+        tmux("send-keys", "Enter")
+        expect("another Narwhal instance")
+        tmux("last-window")
+        tmux("send-keys", "C-q")
+        expect("Resume session")
         tmux("send-keys", "Enter")
         expect("2/2 online")
         type_line("/inspect @alpha")
@@ -256,4 +315,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         check(args.binary.resolve(strict=True), Path(tmp))
-    print("Terminal navigation, scrolling, routing, recovery and decisions passed.")
+    print("Session setup, resume, activity, scrolling, routing and recovery passed.")

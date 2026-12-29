@@ -17,6 +17,8 @@ pub type Channel = Name<'#'>;
 #[serde(try_from = "String")]
 pub struct Name<const SIGIL: char>(String);
 
+const MAX_NAME_LEN: usize = 32;
+
 impl<const SIGIL: char> TryFrom<String> for Name<SIGIL> {
     type Error = anyhow::Error;
 
@@ -25,11 +27,11 @@ impl<const SIGIL: char> TryFrom<String> for Name<SIGIL> {
             bail!("expected {SIGIL}name, got {value:?}");
         };
         ensure!(
-            (1..=32).contains(&name.len())
+            (1..=MAX_NAME_LEN).contains(&name.len())
                 && name
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')),
-            "use {SIGIL} and 1–32 ASCII letters, digits, underscores or hyphens"
+            "use {SIGIL} and 1–{MAX_NAME_LEN} ASCII letters, digits, underscores or hyphens"
         );
         Ok(Self(value.to_ascii_lowercase()))
     }
@@ -46,6 +48,31 @@ impl<const SIGIL: char> FromStr for Name<SIGIL> {
 impl<const SIGIL: char> Display for Name<SIGIL> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+impl Handle {
+    /// Repeating a template and duplicating a numbered copy both use the
+    /// next available suffix. Handles are ASCII, so byte boundaries are safe.
+    pub fn available(&self, taken: impl Fn(&Self) -> bool) -> Self {
+        if !taken(self) {
+            return self.clone();
+        }
+        let stem = self
+            .0
+            .rsplit_once('-')
+            .filter(|(stem, number)| stem.len() > 1 && number.parse::<usize>().is_ok())
+            .map_or(self.0.as_str(), |(stem, _)| stem);
+        let mut number = 2usize;
+        loop {
+            let suffix = format!("-{number}");
+            let end = stem.len().min(1 + MAX_NAME_LEN - suffix.len());
+            let candidate = Self(format!("{}{suffix}", &stem[..end]));
+            if !taken(&candidate) {
+                return candidate;
+            }
+            number += 1;
+        }
     }
 }
 

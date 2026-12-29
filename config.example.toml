@@ -1,9 +1,10 @@
 # Copy to ~/.config/narwhal/config.toml or pass --config PATH.
-# Used when creating a conversation. Resuming restores its saved agent profiles.
+# New sessions start empty. Select templates below to add agents.
+# Resuming restores the saved agents, including their model and effort.
 human = "@user"
 
 # Run all clients without their usual permission checks. Only enable in a
-# trusted environment. --yolo or --yolo=false overrides all config settings.
+# trusted environment. --yolo or --yolo=false overrides permission settings.
 yolo = false
 
 # Show full tool results and file edits in private activity on startup.
@@ -15,6 +16,7 @@ expand_tool_results = false
 # "@neon" = "unrestricted"
 # "@astra" = "native"
 
+# Each template can be added more than once with its own handle.
 [[agents]]
 name = "@astra"
 backend = "codex"

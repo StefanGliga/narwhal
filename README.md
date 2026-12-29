@@ -12,9 +12,9 @@ Each agent keeps its own conversation. It publishes a message only by calling
 You need a Unix terminal, a current stable Rust toolchain, and a C build toolchain for
 the bundled SQLite and syntax highlighting dependencies. Linux is the tested platform.
 
-The default roster uses the [Codex CLI](https://developers.openai.com/codex/cli/)
+The built-in templates use the [Codex CLI](https://developers.openai.com/codex/cli/)
 and [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/).
-Install and sign in to both first, or use a config with only the clients you have.
+Install and sign in to the clients you want to use.
 The clients bring their own credentials, tools, context management, and usage limits.
 The tested versions are Codex 0.180.0 and Antigravity ACP 1.6.5.
 
@@ -29,8 +29,30 @@ You can also run directly from the source checkout.
 cargo run --locked -- -C /path/to/your/repo
 ```
 
-Each launch starts a new chat unless you request a saved one. No inference prompt
-is sent until an agent receives a message or has queued work from an earlier run.
+### Set up a new session
+
+Start with an empty list. With the built-in templates, press **1**, **2**, **S**
+to start with Astra and Neon. Press **1**, **1**, **S** for two independent
+Astras named `@astra` and `@astra-2`. Each has its own native conversation and
+tools. They share your checkout.
+
+| On the setup screen | Action |
+| --- | --- |
+| ↑ / ↓ and Enter, or click a row | Add a template, choose a client and model, or edit an active agent |
+| 1 … 9 | Add the corresponding template again |
+| Tab / Shift+Tab | Switch between templates and this session's agents |
+| E / D / Delete | Edit, duplicate or remove the selected agent |
+| S or F5 | Start the session with the displayed agents |
+| Esc | Go back or cancel setup |
+
+In the editor, use Tab or ↑ / ↓ to switch fields and ← / → to change the
+harness. Enter an optional name with or without `@`. Press **F2** to browse
+models from that client, then use ← / → to choose effort. You can also type
+the model ID and effort manually. Ctrl+U clears a field. Enter saves the agent.
+
+Setup changes apply only to the new session. Cancelling leaves no saved
+session. No inference prompt is sent until an agent receives a message or
+has queued work from an earlier run.
 
 ### Try a handoff
 
@@ -121,7 +143,7 @@ Image paths resolve against the checkout. PNG, JPEG and WebP attachments share a
 
 ## Configuration
 
-The built-in roster is [config.example.toml](config.example.toml). Print it with
+The built-in templates are in [config.example.toml](config.example.toml). Print them with
 `narwhal config`. Pass `--config PATH` or save a copy in
 `$XDG_CONFIG_HOME/narwhal/config.toml` (normally `~/.config/narwhal/config.toml` on
 Linux). Narwhal does not search the target checkout for its own configuration.
@@ -145,9 +167,11 @@ effort = "high"
 instructions = "Look for interactions with other parts of the project."
 ```
 
-A handle identifies a participant independently of the model. You can attach two
-copies of the same model. Antigravity ACP takes a model family and a separate
-thinking level. The combined IDs printed by `agy models` may differ.
+Each `[[agents]]` entry defines a template. Adding it copies its model, effort
+and optional instructions. Use `agents = []` in place of the tables to start
+with only the client choices. Antigravity ACP takes a model family and a
+separate thinking level. The model browser separates the combined IDs printed
+by `agy models` for you.
 
 Tool results, tool arguments and file edits start collapsed in private activity.
 Set `expand_tool_results = true` above the first TOML table to open them by
@@ -167,7 +191,9 @@ sandbox of its own.
 
 - Set `yolo = true` at the top of the config to enable it for all agents.
 - The optional `[permissions]` table can override specific handles with
-  `"native"` or `"unrestricted"`. See the example config.
+  `"native"` or `"unrestricted"`. Each override applies to the exact handle.
+  A second copy named `@astra-2` uses the global setting unless it has its own
+  entry. Check the permission label beside each agent before starting.
 - `--yolo` or `--yolo=false` overrides both settings for the current launch,
   including agents added later. The latter selects native policy for everyone.
 

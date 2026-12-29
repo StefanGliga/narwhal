@@ -257,7 +257,7 @@ impl Ui {
         } else if self.timeline.scrolled() {
             Line::from(" Ctrl+End follow   Tab navigate").fg(ACCENT)
         } else if matches!(self.current, View::Agent(_)) {
-            Line::from(" Click ▸ for details   F4 toggle all").fg(QUIET)
+            Line::from(" Click ▸ / ▾    F4 toggle all").fg(QUIET)
         } else if context.width < 37 {
             Line::from(" F1 help   Tab navigate").fg(QUIET)
         } else {
