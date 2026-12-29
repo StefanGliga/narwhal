@@ -1,5 +1,7 @@
 //! Translate provider requests into explicit, one-shot human decisions.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -64,11 +66,55 @@ fn describe(params: &Value, fields: &[(&str, &str)]) -> Result<String> {
     Ok(lines.join("\n\n"))
 }
 
+#[derive(Hash, PartialEq, Eq)]
+struct EditKey {
+    thread: String,
+    turn: String,
+    item: String,
+}
+
+impl EditKey {
+    fn read(params: &Value, item: &Value) -> Option<Self> {
+        Some(Self {
+            thread: params["threadId"].as_str()?.to_owned(),
+            turn: params["turnId"].as_str()?.to_owned(),
+            item: item.as_str()?.to_owned(),
+        })
+    }
+}
+
+/// Codex sends the proposed patch separately from the approval callback.
+/// Associate them in wire order, even while a turn acknowledgement is pending.
+#[derive(Default)]
+pub(super) struct Edits(HashMap<EditKey, String>);
+
+impl Edits {
+    pub fn observe(&mut self, method: &str, p: &Value) {
+        let item = &p["item"];
+        if item["type"] != "fileChange" {
+            return;
+        }
+        let Some(key) = EditKey::read(p, &item["id"]) else {
+            return;
+        };
+        match method {
+            "item/started" => {
+                self.0.insert(key, super::codex::format_changes(item));
+            }
+            "item/completed" => {
+                self.0.remove(&key);
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Request {
     pub(super) fn parse(
         id: RequestId,
         method: &str,
-        p: Value,
+        mut p: Value,
+        edits: &Edits,
         reply: mpsc::UnboundedSender<Answer>,
     ) -> Result<Self> {
         let mut details = String::new();
@@ -125,11 +171,16 @@ impl Request {
                 )
             }
             "item/fileChange/requestApproval" => {
+                if let Some(patch) =
+                    EditKey::read(&p, &p["itemId"]).and_then(|key| edits.0.get(&key))
+                {
+                    p["diff"] = json!(patch);
+                }
                 details = describe(
                     &p,
                     &[
                         ("reason", "Reason"),
-                        ("grantRoot", "Write access"),
+                        ("grantRoot", "Write access for the rest of this session"),
                         ("diff", "Proposed changes"),
                     ],
                 )?;
@@ -202,7 +253,7 @@ impl Request {
 
     pub fn hint(&self) -> &'static str {
         match &self.form {
-            Form::Permission(_) => "Ctrl+Y allow once  ·  Ctrl+N deny",
+            Form::Permission(_) => "Ctrl+Y approve  ·  Ctrl+N deny",
             Form::Questions(ids) if ids.len() == 1 => {
                 "Type a reply and press Enter  ·  Ctrl+N deny"
             }
@@ -254,5 +305,38 @@ impl Request {
                 result,
             })
             .map_err(|_| anyhow::anyhow!("request expired"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_approval_shows_only_the_patch_for_the_requested_edit() -> Result<()> {
+        let mut edits = Edits::default();
+        for (id, file) in [("one", "a.txt"), ("two", "b.txt")] {
+            edits.observe("item/started",&json!({
+                "threadId":"thread","turnId":"turn","item":{
+                    "type":"fileChange","id":id,
+                    "changes":[{"path":file,"kind":{"type":"add"},"diff":format!("content of {file}")}]
+                }
+            }));
+        }
+        let (tx, mut decisions) = mpsc::unbounded_channel();
+        let request = Request::parse(
+            RequestId::Number(3),
+            "item/fileChange/requestApproval",
+            json!({"threadId":"thread","turnId":"turn","itemId":"one"}),
+            &edits,
+            tx,
+        )?;
+        assert!(request.details.contains("content of a.txt"));
+        assert!(!request.details.contains("b.txt"));
+        request.deny()?;
+        let answer = decisions.try_recv()?;
+        assert_eq!(answer.id, RequestId::Number(3));
+        assert_eq!(answer.result["decision"], "decline");
+        Ok(())
     }
 }

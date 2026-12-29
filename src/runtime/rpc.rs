@@ -9,7 +9,10 @@ use tokio::{
     sync::mpsc,
 };
 
-use super::{Event, Input, Request, RequestId, request::Answer};
+use super::{
+    Event, Input, Request, RequestId,
+    request::{Answer, Edits},
+};
 
 #[derive(Debug, Deserialize, thiserror::Error)]
 #[error("RPC {code}: {message}")]
@@ -52,6 +55,7 @@ pub struct Peer {
     answers: mpsc::UnboundedSender<Answer>,
     replies: mpsc::UnboundedReceiver<Answer>,
     deferred: VecDeque<Step>,
+    edits: Edits,
 }
 
 impl Peer {
@@ -70,6 +74,7 @@ impl Peer {
             answers,
             replies,
             deferred: VecDeque::new(),
+            edits: Edits::default(),
         })
     }
 
@@ -135,7 +140,13 @@ impl Peer {
                     method,
                     id: Some(id),
                     params,
-                } => match Request::parse(id.clone(), &method, params, self.answers.clone()) {
+                } => match Request::parse(
+                    id.clone(),
+                    &method,
+                    params,
+                    &self.edits,
+                    self.answers.clone(),
+                ) {
                     Ok(request) => self.emit(Event::Request(request)),
                     Err(error) => {
                         self.emit(Event::Warning(format!(
@@ -148,7 +159,10 @@ impl Peer {
                     method,
                     id: None,
                     params,
-                } => return Ok(Step::Notice(method, params)),
+                } => {
+                    self.edits.observe(&method, &params);
+                    return Ok(Step::Notice(method, params));
+                }
                 Frame::Error { id, error } => return Ok(Step::Reply(id, Err(error))),
                 Frame::Response { id, result } => return Ok(Step::Reply(id, Ok(result))),
             }

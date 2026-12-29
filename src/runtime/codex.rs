@@ -320,17 +320,23 @@ fn item_started(peer: &Peer, item: &Value) {
     peer.emit(event);
 }
 
-fn format_changes(item: &Value) -> String {
+pub(super) fn format_changes(item: &Value) -> String {
     item["changes"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|change| {
-            format!(
-                "{}\n{}",
-                change["path"].as_str().unwrap_or_default(),
-                change["diff"].as_str().unwrap_or_default()
-            )
+            let path = change["path"].as_str().unwrap_or("(unknown path)");
+            let diff = change["diff"].as_str().unwrap_or_default();
+            match change["kind"]["type"].as_str() {
+                Some("add") => format!("Add {path}\n{}", super::diff("", diff)),
+                Some("delete") => format!("Delete {path}\n{}", super::diff(diff, "")),
+                Some("update") => match change["kind"]["move_path"].as_str() {
+                    Some(to) => format!("Move {path} → {to}\n{diff}"),
+                    None => format!("Update {path}\n{diff}"),
+                },
+                _ => change.to_string(),
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")

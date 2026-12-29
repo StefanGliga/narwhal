@@ -32,6 +32,16 @@ use crate::{
 
 pub use request::{Request, RequestId};
 
+fn diff(before: &str, after: &str) -> String {
+    // Bound the search for a minimal diff on large rewrites. The fallback
+    // still includes every change, with potentially larger replacement hunks.
+    similar::TextDiff::configure()
+        .timeout(Duration::from_millis(100))
+        .diff_lines(before, after)
+        .unified_diff()
+        .to_string()
+}
+
 pub struct Delivery {
     pub id: MessageId,
     pub text: String,

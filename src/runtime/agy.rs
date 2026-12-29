@@ -178,21 +178,11 @@ fn update(peer: &Peer, u: &Value) {
                     peer.emit(Event::Log("Output", text.into()));
                 }
                 if block["type"] == "diff" {
-                    peer.emit(Event::Log(
-                        "Edit",
-                        format!(
-                            "{}\n- {}\n+ {}",
-                            block["path"].as_str().unwrap_or_default(),
-                            block["oldText"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .replace('\n', "\n- "),
-                            block["newText"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .replace('\n', "\n+ ")
-                        ),
-                    ));
+                    let path = block["path"].as_str().unwrap_or("(unknown path)");
+                    let before = block["oldText"].as_str().unwrap_or_default();
+                    let after = block["newText"].as_str().unwrap_or_default();
+                    let changes = super::diff(before, after);
+                    peer.emit(Event::Log("Edit", format!("{path}\n{changes}")));
                 }
             }
             if u["status"] == "failed" {
