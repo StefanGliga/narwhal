@@ -134,11 +134,12 @@ async fn native_dm_relay() -> Result<()> {
         "latest",
     )?)?;
     let result = async {
-        session.post(&Chat::common(),concat!(
+        let instruction = concat!(
             "Second transport check, for both agents. Each of you should now send one DM to @user ",
             "containing only the code word relayed in the preceding test, then end silently. ",
             "Do not inspect files or call read_history. Use your own session memory."
-        ),&[])?;
+        );
+        session.post(&Chat::common(), instruction, &[])?;
         settle(&mut session).await?;
         for (chat, agent) in [(&initial, &astra), (&reply, &neon)] {
             let messages = session.store().history(chat, None, 5)?;
@@ -164,13 +165,14 @@ async fn native_coding() -> Result<()> {
     let challenge = uuid::Uuid::now_v7().simple().to_string();
     std::fs::write(root.path().join("workspace/challenge.txt"), &challenge)?;
     let result = async {
-        session.post(&chat,concat!(
+        let instruction = concat!(
             "This is a disposable coding harness check in a fresh Git checkout. Use your native ",
             "file editing tool to create check.txt here containing exactly one line, 'orbital', ",
             "with a final newline. Use your shell tool to run exactly this command here: ",
             "wc -c check.txt && cat challenge.txt. Use Narwhal send_message to send one DM ",
             "to @user containing ONLY the contents of challenge.txt, then stop."
-        ),&[])?;
+        );
+        session.post(&chat, instruction, &[])?;
         settle(&mut session).await?;
         let contents = std::fs::read(root.path().join("workspace/check.txt"))?;
         ensure!(
@@ -180,8 +182,8 @@ async fn native_coding() -> Result<()> {
         let log = session.store().activity(&"@neon".parse()?, None, 100)?;
         ensure!(
             log.iter()
-                .any(|entry| entry.label == "Tool" && entry.body.contains("wc -c check.txt")),
-            "activity missing the requested command"
+                .any(|entry| entry.body.contains("8 check.txt") && entry.body.contains(&challenge)),
+            "activity missing the command output and challenge"
         );
         let messages = session.store().history(&chat, None, 2)?;
         ensure!(
@@ -201,36 +203,55 @@ async fn native_steering() -> Result<()> {
     let mut session = start(root.path())?;
     let user: Handle = "@user".parse()?;
     let result = async {
-        session.post(&Chat::common(), concat!(
+        let instruction = concat!(
             "Live interaction check for both agents. Each agent must independently send ",
             "one DM containing only 'ready' to @user using Narwhal send_message, then ",
             "run the shell command sleep 5 once, then act on any new instructions. ",
             "No other initial action. Do not post in #common."
-        ),&[])?;
+        );
+        session.post(&Chat::common(), instruction, &[])?;
         let mut steered = std::collections::BTreeSet::new();
-        timeout(Duration::from_secs(120),async {
+        let steering = concat!(
+            "Steering check. Send exactly one DM to @user containing only ",
+            "'received', then stop."
+        );
+        timeout(Duration::from_secs(120), async {
             while steered.len() < 2 {
-                if let Update::Posted(Chat::Direct(pair),_) = session.next_update().await?
+                if let Update::Posted(Chat::Direct(pair), _) = session.next_update().await?
                     && let Some(agent) = pair.other(&user)
-                    && steered.insert(agent.clone()) {
-                        ensure!(session.agents()[agent].status.busy(),"{agent} already idle");
-                        session.post(&Chat::Direct(pair),
-                            "Steering check. Send exactly one DM to @user containing only 'received', then stop.",&[])?;
+                    && steered.insert(agent.clone())
+                {
+                    ensure!(
+                        session.agents()[agent].status.busy(),
+                        "{agent} already idle"
+                    );
+                    session.post(&Chat::Direct(pair), steering, &[])?;
                 }
-                ensure!(session.requests().is_empty(),"unexpected permission request");
+                ensure!(
+                    session.requests().is_empty(),
+                    "unexpected permission request"
+                );
             }
             anyhow::Ok(())
-        }).await??;
+        })
+        .await??;
         settle(&mut session).await?;
         for agent in steered {
-            let chat = Chat::direct(agent.clone(),user.clone())?;
-            let history=session.store().history(&chat,None,10)?;
-            let replies=history.iter().filter(|message|message.from == agent)
-                .map(|message|message.message.trim()).collect::<Vec<_>>();
-            ensure!(replies==["ready","received"],"unexpected replies from {agent}: {replies:?}");
+            let chat = Chat::direct(agent.clone(), user.clone())?;
+            let history = session.store().history(&chat, None, 10)?;
+            let replies = history
+                .iter()
+                .filter(|message| message.from == agent)
+                .map(|message| message.message.trim())
+                .collect::<Vec<_>>();
+            ensure!(
+                replies == ["ready", "received"],
+                "unexpected replies from {agent}: {replies:?}"
+            );
         }
         Ok(())
-    }.await;
+    }
+    .await;
     finish(session, result).await
 }
 
@@ -247,5 +268,90 @@ async fn reopening_unused_sessions() -> Result<()> {
         "latest",
     )?)?;
     let result = settle(&mut session).await;
+    finish(session, result).await
+}
+
+#[tokio::test]
+#[ignore = "uses live vision input in both clients"]
+async fn shared_image() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use impartial_narwhal::store::Image;
+
+    // A 96 by 64 PNG with opaque solid red and blue halves. It never appears
+    // in the checkout, so the agents can only inspect the attached pixels.
+    let data = STANDARD.decode(concat!(
+        "iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAiUlEQVR4nO3QsQkAQRDEsO2/6f8CroBx",
+        "IHBu0H13qdb/p/UfECBAgEqt/4AAAQKUav0HBAgQoFLrPyBAgAClWv8BAQIEqNT6DwgQIECp1n9AgAAB",
+        "KrX+AwIECFCq9R8QIECASq3/gAABApRq/QcECBCgUus/IECAAKVa/wEBAgSo1PoPCBAgQKV+5WHpWnY4",
+        "WfIAAAAASUVORK5CYII="
+    ))?;
+    let image = Image {
+        name: "sample.png".into(),
+        mime: "image/png".into(),
+        data,
+    };
+    let root = tempfile::tempdir()?;
+    let mut session = start(root.path())?;
+    let result = async {
+        let instruction = concat!(
+            "Image transport test. Each of you independently look at the attached image. ",
+            "Use send_message to DM @user with its two colors from left to right, ",
+            "lowercase English names separated by a space. Do nothing else."
+        );
+        session.post(&Chat::common(), instruction, &[image])?;
+        settle(&mut session).await?;
+        for who in ["@neon", "@astra"] {
+            let dm = Chat::direct("@user".parse()?, who.parse()?)?;
+            let messages = session.store().history(&dm, None, 10)?;
+            ensure!(
+                messages.len() == 1 && messages[0].message.trim() == "red blue",
+                "unexpected image response from {who}: {messages:?}"
+            );
+        }
+        Ok(())
+    }
+    .await;
+    finish(session, result).await
+}
+
+#[tokio::test]
+#[ignore = "uses live agents to create and communicate in a private group"]
+async fn native_agent_created_group() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session = start(root.path())?;
+    let neon: Handle = "@neon".parse()?;
+    let astra: Handle = "@astra".parse()?;
+    let human: Handle = "@user".parse()?;
+    let dm = Chat::direct(human.clone(), neon.clone())?;
+    let result = async {
+        let instruction = concat!(
+            "Group transport check. Use Narwhal list_chats to locate @astra. ",
+            "Use create_chat to make #pair with just you and @astra. ",
+            "Post only this message to #pair via send_message and finish silently. ",
+            "“@astra please read the history of #pair with read_history and DM @user ",
+            "the sender handle of the first message as the entire reply. No other actions.” ",
+            "Do not inspect or edit the checkout."
+        );
+        session.post(&dm, instruction, &[])?;
+        settle(&mut session).await?;
+        let store = session.store();
+        let pair = store.directory().address(&astra, "#pair")?;
+        ensure!(
+            !store.directory().subscribed(&human, &pair),
+            "operator subscribed to private group"
+        );
+        let group = store.history(&pair, None, 5)?;
+        ensure!(
+            group.len() == 1 && group[0].from == neon,
+            "unexpected group traffic: {group:?}"
+        );
+        let replies = store.history(&Chat::direct(astra.clone(), human)?, None, 5)?;
+        ensure!(
+            replies.len() == 1 && replies[0].from == astra && replies[0].message.trim() == "@neon",
+            "unexpected private response: {replies:?}"
+        );
+        Ok(())
+    }
+    .await;
     finish(session, result).await
 }
