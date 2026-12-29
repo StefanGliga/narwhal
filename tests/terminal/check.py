@@ -58,6 +58,19 @@ model = "test"
             raise RuntimeError("The terminal is not sending SGR mouse events")
         tmux("send-keys", "-l", f"\x1b[<{button};25;6M" * count)
 
+    def drag_thumb(screen, target_row):
+        # Grab the middle of the visible thumb and drift left of the track.
+        cells = [
+            (line.rindex("█") + 1, y)
+            for y, line in enumerate(screen.splitlines(), 1)
+            if "█" in line
+        ]
+        if not cells:
+            raise RuntimeError(f"No scrollbar thumb on screen\n{screen}")
+        x, y = cells[len(cells) // 2]
+        tmux("send-keys", "-l", f"\x1b[<0;{x};{y}M\x1b[<32;{x - 4};{target_row}M")
+        tmux("send-keys", "-l", f"\x1b[<0;{x - 4};{target_row}m")
+
     def launch(*flags):
         # Only the test client and its Python interpreter are on the agent PATH.
         tmux(
@@ -172,7 +185,13 @@ model = "test"
         wheel(64, 12)
         expect("first-marker", absent="last-marker")
         wheel(65, 12)
+        tail = expect("last-marker", absent="first-marker")
+        drag_thumb(tail, 1)
+        head = expect("first-marker", absent="last-marker")
+        drag_thumb(head, 16)
         expect("last-marker", absent="first-marker")
+        expect("Ctrl+Q to Quit")
+        expect("Ctrl+C to interrupt")
         expect("unsent draft")
         close()
     finally:

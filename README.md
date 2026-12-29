@@ -76,6 +76,7 @@ Coordinate large edits explicitly and review changes with Git.
 | ↑ / ↓ in chat | Scroll by one row when the composer is empty, or move the cursor in a draft |
 | Alt+1 … Alt+9 | Jump to a view |
 | Mouse wheel or Page Up / Page Down | Scroll messages, activity or the open dialog, even while editing a draft |
+| Drag the scrollbar or click its track | Scroll the visible history of a chat or agent |
 | Ctrl+End | Return to the latest message |
 | F1 / Esc | Open help / close a dialog |
 | F2 | Review the next permission request or question |
@@ -87,8 +88,9 @@ Coordinate large edits explicitly and review changes with Git.
 On narrow terminals, Tab opens the navigation list in place of the chat.
 Each view keeps its own draft during the session. While scrolled up, the
 conversation stays in place as new messages arrive. Ctrl+End resumes following
-the latest message. Narwhal captures mouse events for scrolling. In most
-terminals, hold Shift while dragging to select text.
+the latest message. The scrollbar covers the loaded history. Reaching the
+top loads an earlier page if available. In most terminals, hold Shift while
+dragging to select text.
 
 Start a message with `//` to send a literal leading slash. Names are
 case-insensitive and contain 1–32 ASCII letters, digits, hyphens or

@@ -27,6 +27,7 @@ impl Ui {
     pub(super) fn draw(&mut self, frame: &mut Frame, session: &Session) -> Result<()> {
         let area = frame.area();
         if area.width < 32 || area.height < 9 {
+            self.timeline.hide();
             frame.render_widget(
                 Paragraph::new("Enlarge terminal to 32 × 9 or more. Ctrl+Q exits.")
                     .wrap(Wrap { trim: true }),
@@ -34,7 +35,9 @@ impl Ui {
             );
             return Ok(());
         }
-        let [top, middle, bottom] = Layout::vertical([Length(1), Min(1), Length(1)]).areas(area);
+        let footer_height = if area.width < 78 { 2 } else { 1 };
+        let [top, middle, bottom] =
+            Layout::vertical([Length(1), Min(1), Length(footer_height)]).areas(area);
         header(frame, top, session);
         if area.width >= 72 {
             let [nav, main] =
@@ -42,6 +45,7 @@ impl Ui {
             self.chat(frame, main, session)?;
             self.sidebar(frame, nav, session);
         } else if self.focus == Focus::Navigation {
+            self.timeline.hide();
             self.sidebar(frame, middle, session);
         } else {
             self.chat(frame, middle, session)?;
@@ -227,6 +231,21 @@ impl Ui {
     }
 
     fn footer(&self, frame: &mut Frame, area: Rect) {
+        let keys = if area.width < 38 {
+            Line::from(" Ctrl+Q Quit   Ctrl+C interrupt").fg(ACCENT)
+        } else {
+            Line::from(vec![
+                " Ctrl+Q ".fg(ACCENT).bold(),
+                "to Quit   ".into(),
+                "Ctrl+C ".fg(ACCENT).bold(),
+                "to interrupt ".into(),
+            ])
+        };
+        let [context, shortcuts] = if area.height == 1 {
+            Layout::horizontal([Min(1), Length(keys.width() as u16)]).areas(area)
+        } else {
+            Layout::vertical([Length(1), Length(1)]).areas(area)
+        };
         let line = if let Some(message) = &self.info {
             Line::from(format!(
                 " {}",
@@ -239,8 +258,8 @@ impl Ui {
             Line::from(" ↑↓ choose   Enter / Tab chat").fg(ACCENT)
         } else if self.timeline.scrolled() {
             Line::from(" Ctrl+End follow   Tab navigate").fg(ACCENT)
-        } else if area.width < 72 {
-            Line::from(" F1 help   Tab nav   Ctrl+Q quit").fg(QUIET)
+        } else if context.width < 37 {
+            Line::from(" F1 help   Tab navigate").fg(QUIET)
         } else {
             Line::from(vec![
                 " F1 ".fg(ACCENT),
@@ -248,14 +267,11 @@ impl Ui {
                 "Tab ".fg(ACCENT),
                 "navigate  ".into(),
                 "Ctrl+J ".fg(ACCENT),
-                "newline    ".into(),
-                "Ctrl+C ".fg(ACCENT),
-                "stop    ".into(),
-                "Ctrl+Q ".fg(ACCENT),
-                "quit".into(),
+                "newline".into(),
             ])
         };
-        frame.render_widget(line, area);
+        frame.render_widget(line, context);
+        frame.render_widget(keys, shortcuts);
     }
 }
 
@@ -402,7 +418,8 @@ impl Ui {
                     Line::from(
                         "↑↓ scroll the chat when input is empty or move the cursor in a draft.",
                     ),
-                    Line::from("Wheel / PgUp / PgDn scroll   Ctrl+End follow   Alt+1…9 jump"),
+                    Line::from("Wheel, drag the scrollbar or PgUp / PgDn to scroll."),
+                    Line::from("Ctrl+End follow   Alt+1…9 jump   Ctrl+Q quit"),
                     Line::from("Enter send   Ctrl+J newline   F2 review   F3 status"),
                     Line::from("Ctrl+C interrupts this DM’s agent or all agents in a group."),
                     Line::from("Other participants’ DMs and private activity are read-only."),

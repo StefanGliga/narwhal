@@ -1,4 +1,5 @@
 use anyhow::Result;
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use impartial_narwhal::{
     chat::MessageId,
     session::Session,
@@ -9,10 +10,14 @@ use ratatui::{
     layout::{Margin, Rect},
     style::{Color, Stylize},
     text::{Line, Span, Text},
-    widgets::{Paragraph, Scrollbar, ScrollbarState, Wrap},
+    widgets::{Paragraph, Wrap},
 };
 
-use super::{ACCENT, Direction, ERROR, QUIET, RULE, Step, View, WARN, plain, timestamp};
+use super::{
+    ACCENT, Direction, ERROR, QUIET, Step, View, WARN, plain,
+    scrollbar::{Drag, Scrollbar},
+    timestamp,
+};
 
 const PAGE: u32 = 64;
 
@@ -30,6 +35,8 @@ pub(super) struct Timeline {
     snapshot: Option<Snapshot>,
     dirty: bool,
     older: bool,
+    bar: Option<Scrollbar>,
+    drag: Option<Drag>,
 }
 
 /// Exclusive upper bound for older pages, fixed until the user returns to the tail.
@@ -66,17 +73,15 @@ impl Timeline {
     }
 
     pub(super) fn scroll(&mut self, direction: Direction, step: Step) {
+        self.drag = None;
         let page = self.viewport.saturating_sub(2).max(1);
         let rows = usize::from(step.rows(page));
         match direction {
             Direction::Up => {
                 let max = self.max_offset();
                 self.offset = self.offset.saturating_add(rows);
-                if self.older && self.offset >= max {
-                    self.count = self.count.saturating_add(PAGE);
-                    self.older = false;
-                    self.dirty = true;
-                } else if !self.dirty {
+                self.load_older_at_top();
+                if !self.dirty {
                     self.offset = self.offset.min(max);
                 }
             }
@@ -86,13 +91,54 @@ impl Timeline {
         }
     }
 
+    fn load_older_at_top(&mut self) {
+        if self.older && self.offset >= self.max_offset() {
+            self.count = self.count.saturating_add(PAGE);
+            self.older = false;
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn hide(&mut self) {
+        self.bar = None;
+        if self.drag.take().is_some() && self.offset == 0 {
+            self.end();
+        }
+    }
+
+    pub(super) fn mouse(&mut self, mouse: MouseEvent) -> bool {
+        use MouseEventKind::{Down, Drag, Up};
+        match mouse.kind {
+            Down(MouseButton::Left) => {
+                self.drag = self.bar.and_then(|bar| bar.grab(mouse.column, mouse.row));
+            }
+            Drag(MouseButton::Left) | Up(MouseButton::Left) => {}
+            _ => return false,
+        }
+        let Some(drag) = &self.drag else {
+            return false;
+        };
+        self.offset = drag.offset(mouse.row);
+        if matches!(mouse.kind, Up(_)) {
+            // Keep the scale fixed throughout a drag, even across page boundaries.
+            self.drag = None;
+            if self.offset == 0 {
+                self.end();
+            } else {
+                self.load_older_at_top();
+            }
+        }
+        true
+    }
+
     pub(super) fn end(&mut self) {
+        self.drag = None;
         self.offset = 0;
         self.count = PAGE;
         self.dirty = true;
     }
     pub(super) fn scrolled(&self) -> bool {
-        self.offset > 0
+        self.offset > 0 || self.drag.is_some()
     }
 
     fn load(&mut self, session: &Session, view: &View, width: u16) -> Result<()> {
@@ -172,8 +218,10 @@ impl Timeline {
             vertical: 0,
         });
         if area.is_empty() {
+            self.hide();
             return Ok(());
         }
+        self.viewport = area.height;
         if self.dirty || self.width != area.width {
             self.load(session, view, area.width)?;
         }
@@ -197,6 +245,7 @@ impl Timeline {
             live.rows = live.paragraph.line_count(area.width);
         }
         if self.blocks.is_empty() && self.live.is_none() {
+            self.hide();
             let placeholder = match view {
                 View::Agent(_) => "Private activity will appear here.",
                 View::Chat(_) if !view.writable(session) => {
@@ -215,23 +264,11 @@ impl Timeline {
             );
             return Ok(());
         }
-        self.viewport = area.height;
         let rows = usize::from(self.viewport);
         let max = self.max_offset();
         self.offset = self.offset.min(max);
         let top = max - self.offset;
-        if max > 0 {
-            let bar = Scrollbar::default()
-                .begin_symbol(None)
-                .end_symbol(None)
-                .track_symbol(Some("│"))
-                .track_style(RULE)
-                .thumb_style(ACCENT);
-            let mut state = ScrollbarState::new(max + 1)
-                .position(top)
-                .viewport_content_length(rows);
-            frame.render_stateful_widget(bar, bounds, &mut state);
-        }
+        self.bar = Scrollbar::draw(frame, bounds, max, self.offset);
         let mut y = 0;
         for block in self.blocks.iter().chain(self.live.iter()) {
             let bottom = y + block.rows;

@@ -1,5 +1,6 @@
 mod commands;
 mod draw;
+mod scrollbar;
 mod timeline;
 
 use std::{collections::BTreeMap, io, time::Duration};
@@ -241,6 +242,7 @@ impl Ui {
     }
 
     fn overlay(&mut self, panel: Panel) {
+        self.timeline.hide();
         self.panel = Some(panel);
         self.panel_scroll = 0;
     }
@@ -540,6 +542,7 @@ pub async fn run(session: &mut Session) -> Result<()> {
                 Some(Event::Mouse(mouse)) => match mouse.kind {
                     MouseEventKind::ScrollUp => ui.scroll(Direction::Up, Step::Wheel),
                     MouseEventKind::ScrollDown => ui.scroll(Direction::Down, Step::Wheel),
+                    _ if ui.panel.is_none() && ui.timeline.mouse(mouse) => {}
                     _ => continue,
                 },
                 None => break,
