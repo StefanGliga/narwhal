@@ -10,14 +10,14 @@ use ratatui::{
         Constraint::{Length, Min},
         Layout, Margin, Rect,
     },
-    style::{Color, Stylize},
+    style::{Color, Style, Stylize},
     text::{Line, Span, Text},
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    ACCENT, ERROR, Panel, QUIET, RULE, Ui, View, WARN, commands::COMMANDS, plain,
+    ACCENT, ERROR, Focus, Panel, QUIET, RULE, Ui, View, WARN, commands::COMMANDS, plain,
     timeline::peer_color,
 };
 
@@ -36,14 +36,21 @@ impl Ui {
         }
         let [top, middle, bottom] = Layout::vertical([Length(1), Min(1), Length(1)]).areas(area);
         header(frame, top, session);
-        let main = if area.width >= 72 {
+        if area.width >= 72 {
             let [nav, main] =
                 Layout::horizontal([Length((area.width / 5).clamp(21, 29)), Min(1)]).areas(middle);
+            self.chat(frame, main, session)?;
             self.sidebar(frame, nav, session);
-            main
+        } else if self.focus == Focus::Navigation {
+            self.sidebar(frame, middle, session);
         } else {
-            middle
-        };
+            self.chat(frame, middle, session)?;
+        }
+        self.footer(frame, bottom);
+        self.dialog(frame, middle, session)
+    }
+
+    fn chat(&mut self, frame: &mut Frame, main: Rect, session: &Session) -> Result<()> {
         let main = main.inner(Margin {
             vertical: 0,
             horizontal: 1,
@@ -80,8 +87,6 @@ impl Ui {
             .any(|a| matches!(a.status, Status::Offline(_)) || !a.uncertain.is_empty())
         {
             Some(" F3  Review offline agents and interrupted work".into())
-        } else if self.timeline.scrolled() {
-            Some(" Scrolled up  ·  Ctrl+End to follow new messages".into())
         } else {
             None
         };
@@ -97,8 +102,12 @@ impl Ui {
             horizontal: 1,
             vertical: 0,
         };
-        self.timeline
-            .render(frame, body.inner(inset), session, &self.current)?;
+        self.timeline.render(frame, body, session, &self.current)?;
+        // A narrow terminal shows navigation in place of the chat. Moving
+        // the selection there should not mark unseen conversations as read.
+        if self.panel.is_none() && !self.timeline.scrolled() {
+            self.unread.remove(&self.current);
+        }
         if let Some(flag) = flag {
             frame.render_widget(Line::from(flag).fg(WARN).bold(), banner);
         }
@@ -108,23 +117,28 @@ impl Ui {
         } else {
             (" Command ".into(), "Read only   /open #common to return")
         };
+        let editing = self.focus == Focus::Chat && self.panel.is_none();
         let border = Block::bordered()
             .border_type(BorderType::Rounded)
-            .border_style(if self.panel.is_none() { ACCENT } else { RULE })
+            .border_style(if editing { ACCENT } else { RULE })
             .title(title.bold());
         let inner = border.inner(input).inner(inset);
         frame.render_widget(border, input);
+        draft.area.set_cursor_style(if editing {
+            Style::default().bg(ACCENT).fg(Color::Black)
+        } else {
+            Style::default()
+        });
         draft.area.set_placeholder_text(hint);
         frame.render_widget(&draft.area, inner);
-        self.footer(frame, bottom);
-        if self.panel.is_some() {
-            self.dialog(frame, middle, session)?;
-        }
         Ok(())
     }
 
     fn sidebar(&self, frame: &mut Frame, area: Rect, session: &Session) {
-        let border = Block::default().borders(Borders::RIGHT).border_style(RULE);
+        let navigating = self.focus == Focus::Navigation && self.panel.is_none();
+        let border = Block::default()
+            .borders(Borders::RIGHT)
+            .border_style(if navigating { ACCENT } else { RULE });
         let inner = border.inner(area);
         frame.render_widget(border, area);
         let human = &session.store().directory().human;
@@ -152,7 +166,11 @@ impl Ui {
                 section = group;
             }
             let label = view.label(human);
-            let mut spans = vec!["  ".into()];
+            let mut spans = vec![if navigating && view == &self.current {
+                "▸ ".fg(ACCENT).bold()
+            } else {
+                "  ".into()
+            }];
             match view {
                 View::Agent(name) => {
                     let agent = &session.agents()[name];
@@ -216,15 +234,19 @@ impl Ui {
             ))
             .fg(WARN)
         } else if self.panel.is_some() {
-            Line::from(" Esc close   PgUp / PgDn scroll").fg(QUIET)
+            Line::from(" Esc close   Wheel / PgUp / PgDn scroll").fg(QUIET)
+        } else if self.focus == Focus::Navigation {
+            Line::from(" ↑↓ choose   Enter / Tab chat").fg(ACCENT)
+        } else if self.timeline.scrolled() {
+            Line::from(" Ctrl+End follow   Tab navigate").fg(ACCENT)
         } else if area.width < 72 {
-            Line::from(" F1 help   Tab switch   Ctrl+Q quit").fg(QUIET)
+            Line::from(" F1 help   Tab nav   Ctrl+Q quit").fg(QUIET)
         } else {
             Line::from(vec![
                 " F1 ".fg(ACCENT),
                 "help    ".into(),
                 "Tab ".fg(ACCENT),
-                "switch    ".into(),
+                "navigate  ".into(),
                 "Ctrl+J ".fg(ACCENT),
                 "newline    ".into(),
                 "Ctrl+C ".fg(ACCENT),
@@ -373,11 +395,15 @@ impl Ui {
         let (title, body, hint) = match panel {
             Panel::Guide => {
                 let mut lines = vec![
-                    Line::from("Tab / Shift+Tab switch     Alt+1…9 jump     F2 review   F3 status")
-                        .fg(ACCENT),
                     Line::from(
-                        "Enter send     Ctrl+J newline     PgUp / PgDn scroll     Ctrl+End follow",
+                        "Tab switches focus   ↑↓ choose a view   Enter or Tab returns to chat",
+                    )
+                    .fg(ACCENT),
+                    Line::from(
+                        "↑↓ scroll the chat when input is empty or move the cursor in a draft.",
                     ),
+                    Line::from("Wheel / PgUp / PgDn scroll   Ctrl+End follow   Alt+1…9 jump"),
+                    Line::from("Enter send   Ctrl+J newline   F2 review   F3 status"),
                     Line::from("Ctrl+C interrupts this DM’s agent or all agents in a group."),
                     Line::from("Other participants’ DMs and private activity are read-only."),
                     Line::default(),

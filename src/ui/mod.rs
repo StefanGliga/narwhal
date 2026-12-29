@@ -7,8 +7,8 @@ use std::{collections::BTreeMap, io, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use crossterm::{
     event::{
-        DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyCode, KeyEvent,
-        KeyEventKind, KeyModifiers,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
     },
     execute,
 };
@@ -32,6 +32,34 @@ const QUIET: Color = Color::Indexed(245);
 const RULE: Color = Color::Indexed(239);
 const WARN: Color = Color::Indexed(215);
 const ERROR: Color = Color::Indexed(203);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Chat,
+    Navigation,
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Up,
+    Down,
+}
+
+enum Step {
+    Row,
+    Wheel,
+    Page,
+}
+
+impl Step {
+    fn rows(self, page: u16) -> u16 {
+        match self {
+            Self::Row => 1,
+            Self::Wheel => page.min(3),
+            Self::Page => page,
+        }
+    }
+}
 
 fn without_controls(text: &str) -> String {
     text.chars()
@@ -119,7 +147,6 @@ fn editor() -> TextArea<'static> {
     let mut area = TextArea::default();
     area.set_wrap_mode(WrapMode::WordOrGlyph);
     area.set_cursor_line_style(Style::default());
-    area.set_cursor_style(Style::default().bg(ACCENT).fg(Color::Black));
     area.set_placeholder_style(Style::default().fg(QUIET));
     area
 }
@@ -152,6 +179,7 @@ enum Panel {
 }
 
 struct Ui {
+    focus: Focus,
     current: View,
     nav: Vec<View>,
     drafts: BTreeMap<View, Draft>,
@@ -166,6 +194,7 @@ struct Ui {
 impl Ui {
     fn new(session: &Session) -> Result<Self> {
         Ok(Self {
+            focus: Focus::Chat,
             current: View::common(),
             nav: navigation(session)?,
             drafts: BTreeMap::new(),
@@ -179,24 +208,36 @@ impl Ui {
     }
 
     fn select(&mut self, view: View) {
-        self.unread.remove(&view);
         self.current = view;
         self.timeline = Timeline::default();
     }
 
-    fn switch(&mut self, forward: bool) {
+    fn switch(&mut self, direction: Direction) {
         let pos = self
             .nav
             .iter()
             .position(|v| v == &self.current)
             .unwrap_or_default();
         let len = self.nav.len();
-        let next = if forward {
-            (pos + 1) % len
-        } else {
-            (pos + len - 1) % len
+        let next = match direction {
+            Direction::Down => (pos + 1) % len,
+            Direction::Up => (pos + len - 1) % len,
         };
-        self.select(self.nav[next].clone());
+        if next != pos {
+            self.select(self.nav[next].clone());
+        }
+    }
+
+    fn scroll(&mut self, direction: Direction, step: Step) {
+        if self.panel.is_some() {
+            let rows = step.rows(5);
+            self.panel_scroll = match direction {
+                Direction::Up => self.panel_scroll.saturating_sub(rows),
+                Direction::Down => self.panel_scroll.saturating_add(rows),
+            };
+        } else {
+            self.timeline.scroll(direction, step);
+        }
     }
 
     fn overlay(&mut self, panel: Panel) {
@@ -232,9 +273,8 @@ impl Ui {
                 }
                 if self.current == view {
                     self.timeline.changed();
-                } else {
-                    *self.unread.entry(view).or_default() += 1;
                 }
+                *self.unread.entry(view).or_default() += 1;
             }
             Update::Created(channel) => {
                 self.nav = navigation(session)?;
@@ -269,53 +309,57 @@ impl Ui {
     fn key(&mut self, session: &mut Session, key: KeyEvent) -> Result<()> {
         self.info = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        if ctrl && key.code == KeyCode::Char('q') {
-            self.quit(session);
-            return Ok(());
-        }
-        if let Some(panel) = &mut self.panel {
-            match (panel, key.code) {
-                (_, KeyCode::Esc | KeyCode::F(1)) => self.panel = None,
-                (_, KeyCode::PageUp) => self.panel_scroll = self.panel_scroll.saturating_sub(5),
-                (_, KeyCode::PageDown) => self.panel_scroll = self.panel_scroll.saturating_add(5),
-                (Panel::Fresh(name), KeyCode::Char('y')) if ctrl => {
-                    session.fresh_context(name)?;
-                    self.panel = None;
-                }
-                (Panel::Review { .. }, KeyCode::Char('y')) if ctrl => {
-                    session.respond(Request::allow)?;
-                    self.panel = None;
-                }
-                (Panel::Review { .. }, KeyCode::Char('n')) if ctrl => {
-                    session.respond(Request::deny)?;
-                    self.panel = None;
-                }
-                (Panel::Review { input, .. }, KeyCode::Enter) if key.modifiers.is_empty() => {
-                    let text = input.lines().join("\n");
-                    session.respond(|request| request.answer(&text))?;
-                    self.panel = None;
-                }
-                (Panel::Review { input, .. }, _) => edit(input, key),
-                _ => {}
+        match (self.panel.as_mut(), key.code) {
+            (_, KeyCode::Char('q')) if ctrl => self.quit(session),
+            (_, KeyCode::PageUp) => self.scroll(Direction::Up, Step::Page),
+            (_, KeyCode::PageDown) => self.scroll(Direction::Down, Step::Page),
+            (Some(_), KeyCode::Esc | KeyCode::F(1)) => self.panel = None,
+            (Some(Panel::Fresh(name)), KeyCode::Char('y')) if ctrl => {
+                session.fresh_context(name)?;
+                self.panel = None;
             }
-            return Ok(());
+            (Some(Panel::Review { .. }), KeyCode::Char('y')) if ctrl => {
+                session.respond(Request::allow)?;
+                self.panel = None;
+            }
+            (Some(Panel::Review { .. }), KeyCode::Char('n')) if ctrl => {
+                session.respond(Request::deny)?;
+                self.panel = None;
+            }
+            (Some(Panel::Review { input, .. }), KeyCode::Enter) if key.modifiers.is_empty() => {
+                let text = input.lines().join("\n");
+                session.respond(|request| request.answer(&text))?;
+                self.panel = None;
+            }
+            (Some(Panel::Review { input, .. }), _) => edit(input, key),
+            (Some(_), _) => {}
+            (None, _) => return self.workspace_key(session, key),
         }
-        match key.code {
-            KeyCode::F(1) => self.overlay(Panel::Guide),
-            KeyCode::F(2) => self.review(session)?,
-            KeyCode::F(3) => self.overlay(Panel::Status),
-            KeyCode::Tab => self.switch(true),
-            KeyCode::BackTab => self.switch(false),
-            KeyCode::Char('n') if ctrl => self.switch(true),
-            KeyCode::Char('p') if ctrl => self.switch(false),
-            KeyCode::Char(digit @ '1'..='9') if alt => {
+        Ok(())
+    }
+
+    fn workspace_key(&mut self, session: &mut Session, key: KeyEvent) -> Result<()> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match (self.focus, key.code) {
+            (_, KeyCode::F(1)) => self.overlay(Panel::Guide),
+            (_, KeyCode::F(2)) => self.review(session)?,
+            (_, KeyCode::F(3)) => self.overlay(Panel::Status),
+            (_, KeyCode::Tab | KeyCode::BackTab) => {
+                self.focus = match self.focus {
+                    Focus::Chat => Focus::Navigation,
+                    Focus::Navigation => Focus::Chat,
+                };
+            }
+            (_, KeyCode::Char('n')) if ctrl => self.switch(Direction::Down),
+            (_, KeyCode::Char('p')) if ctrl => self.switch(Direction::Up),
+            (_, KeyCode::Char(digit @ '1'..='9')) if alt => {
                 let index = digit as usize - '1' as usize;
                 if let Some(view) = self.nav.get(index) {
                     self.select(view.clone());
                 }
             }
-            KeyCode::Char('c') if ctrl => {
+            (_, KeyCode::Char('c')) if ctrl => {
                 if let Some(agent) = self.current.agent(&session.store().directory().human)
                     && session.agents().contains_key(agent)
                 {
@@ -326,14 +370,26 @@ impl Ui {
                     self.info = Some("Interrupted all agents".into());
                 }
             }
-            KeyCode::PageUp => self.timeline.page_up(),
-            KeyCode::PageDown => self.timeline.page_down(),
-            KeyCode::End if ctrl => self.timeline.end(),
-            KeyCode::Enter if key.modifiers.is_empty() => self.submit(session)?,
-            _ => edit(
-                &mut self.drafts.entry(self.current.clone()).or_default().area,
-                key,
-            ),
+            (Focus::Navigation, KeyCode::Up) => self.switch(Direction::Up),
+            (Focus::Navigation, KeyCode::Down) => self.switch(Direction::Down),
+            (Focus::Navigation, KeyCode::Enter | KeyCode::Esc | KeyCode::Right) => {
+                self.focus = Focus::Chat;
+            }
+            (Focus::Navigation, _) => {}
+            (Focus::Chat, KeyCode::End) if ctrl => self.timeline.end(),
+            (Focus::Chat, KeyCode::Enter) if key.modifiers.is_empty() => self.submit(session)?,
+            (Focus::Chat, code) => {
+                let area = &mut self.drafts.entry(self.current.clone()).or_default().area;
+                match code {
+                    KeyCode::Up if area.is_empty() => {
+                        self.timeline.scroll(Direction::Up, Step::Row)
+                    }
+                    KeyCode::Down if area.is_empty() => {
+                        self.timeline.scroll(Direction::Down, Step::Row)
+                    }
+                    _ => edit(area, key),
+                }
+            }
         }
         Ok(())
     }
@@ -342,6 +398,10 @@ impl Ui {
         let area = match &mut self.panel {
             Some(Panel::Review { input, .. }) => input.as_mut(),
             Some(_) => return,
+            None if self.focus == Focus::Navigation => {
+                self.info = Some("Press Tab to focus the chat before pasting".into());
+                return;
+            }
             None => &mut self.drafts.entry(self.current.clone()).or_default().area,
         };
         area.insert_str(without_controls(
@@ -450,7 +510,7 @@ struct TerminalGuard;
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste);
         ratatui::restore();
     }
 }
@@ -459,7 +519,7 @@ pub async fn run(session: &mut Session) -> Result<()> {
     let mut ui = Ui::new(session)?;
     let mut terminal = ratatui::try_init()?;
     let _guard = TerminalGuard;
-    execute!(io::stdout(), EnableBracketedPaste)?;
+    execute!(io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
     let mut input = EventStream::new();
     let mut term = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
@@ -477,6 +537,11 @@ pub async fn run(session: &mut Session) -> Result<()> {
                     }
                 }
                 Some(Event::Paste(text)) => ui.paste(&text),
+                Some(Event::Mouse(mouse)) => match mouse.kind {
+                    MouseEventKind::ScrollUp => ui.scroll(Direction::Up, Step::Wheel),
+                    MouseEventKind::ScrollDown => ui.scroll(Direction::Down, Step::Wheel),
+                    _ => continue,
+                },
                 None => break,
                 _ => {}
             },

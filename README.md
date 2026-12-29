@@ -41,8 +41,9 @@ Send this to `#common` in a small project.
 > Neither of you should edit files.
 
 Both agents receive the message. Names in the text help them coordinate. Use
-`/open @astra` for an actual DM. Press **Tab** to inspect the handoff and the
-private sessions. Press **F2** to review a permission request.
+`/open @astra` for an actual DM. Press **Tab** to focus navigation, use
+**↑ / ↓** to choose a conversation or an agent's activity, then press **Enter**
+to return to the chat pane. Press **F2** to review a permission request.
 
 ## How chat works
 
@@ -67,11 +68,14 @@ Coordinate large edits explicitly and review changes with Git.
 
 | Key | Action |
 | --- | --- |
-| Enter | Send a message or run a slash command |
+| Enter in chat | Send a message or run a slash command |
 | Ctrl+J or Alt+Enter | Insert a newline |
-| Tab / Shift+Tab | Next / previous view |
+| Tab / Shift+Tab | Switch focus between navigation and chat |
+| ↑ / ↓ in navigation | Select the previous or next view |
+| Enter in navigation | Focus the selected chat or activity view |
+| ↑ / ↓ in chat | Scroll by one row when the composer is empty, or move the cursor in a draft |
 | Alt+1 … Alt+9 | Jump to a view |
-| Page Up / Page Down | Scroll messages or a dialog |
+| Mouse wheel or Page Up / Page Down | Scroll messages, activity or the open dialog, even while editing a draft |
 | Ctrl+End | Return to the latest message |
 | F1 / Esc | Open help / close a dialog |
 | F2 | Review the next permission request or question |
@@ -80,9 +84,15 @@ Coordinate large edits explicitly and review changes with Git.
 | Ctrl+C | Interrupt the agent in its DM or activity view, otherwise interrupt all |
 | Ctrl+Q | Exit, with confirmation while agents are working |
 
-Each view keeps its own draft during the session. Start a message with `//` to
-send a literal leading slash. Names are case-insensitive and contain 1–32 ASCII
-letters, digits, hyphens or underscores after the sigil.
+On narrow terminals, Tab opens the navigation list in place of the chat.
+Each view keeps its own draft during the session. While scrolled up, the
+conversation stays in place as new messages arrive. Ctrl+End resumes following
+the latest message. Narwhal captures mouse events for scrolling. In most
+terminals, hold Shift while dragging to select text.
+
+Start a message with `//` to send a literal leading slash. Names are
+case-insensitive and contain 1–32 ASCII letters, digits, hyphens or
+underscores after the sigil.
 
 | Command | Effect |
 | --- | --- |

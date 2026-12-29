@@ -6,13 +6,13 @@ use impartial_narwhal::{
 };
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Margin, Rect},
     style::{Color, Stylize},
     text::{Line, Span, Text},
-    widgets::{Paragraph, Wrap},
+    widgets::{Paragraph, Scrollbar, ScrollbarState, Wrap},
 };
 
-use super::{ACCENT, ERROR, QUIET, View, WARN, plain, timestamp};
+use super::{ACCENT, Direction, ERROR, QUIET, RULE, Step, View, WARN, plain, timestamp};
 
 const PAGE: u32 = 64;
 
@@ -21,7 +21,7 @@ const PAGE: u32 = 64;
 #[derive(Default)]
 pub(super) struct Timeline {
     offset: usize,
-    page: usize,
+    viewport: u16,
     width: u16,
     height: usize,
     count: u32,
@@ -60,20 +60,32 @@ impl Timeline {
             self.dirty = true;
         }
     }
-    pub(super) fn page_up(&mut self) {
-        self.offset += self.page;
-        if self.older && self.offset + self.page >= self.height {
-            self.count = self.count.saturating_add(PAGE);
-            self.dirty = true;
+    fn max_offset(&self) -> usize {
+        (self.height + self.live.as_ref().map_or(0, |b| b.rows))
+            .saturating_sub(usize::from(self.viewport))
+    }
+
+    pub(super) fn scroll(&mut self, direction: Direction, step: Step) {
+        let page = self.viewport.saturating_sub(2).max(1);
+        let rows = usize::from(step.rows(page));
+        match direction {
+            Direction::Up => {
+                let max = self.max_offset();
+                self.offset = self.offset.saturating_add(rows);
+                if self.older && self.offset >= max {
+                    self.count = self.count.saturating_add(PAGE);
+                    self.older = false;
+                    self.dirty = true;
+                } else if !self.dirty {
+                    self.offset = self.offset.min(max);
+                }
+            }
+            Direction::Down if self.offset == 0 => {}
+            Direction::Down if self.offset <= rows => self.end(),
+            Direction::Down => self.offset -= rows,
         }
     }
-    pub(super) fn page_down(&mut self) {
-        if self.offset <= self.page {
-            self.end();
-        } else {
-            self.offset -= self.page;
-        }
-    }
+
     pub(super) fn end(&mut self) {
         self.offset = 0;
         self.count = PAGE;
@@ -151,10 +163,14 @@ impl Timeline {
     pub(super) fn render(
         &mut self,
         frame: &mut Frame,
-        area: Rect,
+        bounds: Rect,
         session: &Session,
         view: &View,
     ) -> Result<()> {
+        let area = bounds.inner(Margin {
+            horizontal: 1,
+            vertical: 0,
+        });
         if area.is_empty() {
             return Ok(());
         }
@@ -187,7 +203,7 @@ impl Timeline {
                     "Observing this conversation. You are not a participant."
                 }
                 View::Chat(chat) if *chat == impartial_narwhal::chat::Chat::common() => {
-                    "Send a message to everyone. Use Tab to switch chats and inspect an agent’s work."
+                    "Send a message to everyone. Press Tab, choose a chat or agent with ↑↓, then press Enter."
                 }
                 _ => "No messages yet.",
             };
@@ -199,11 +215,23 @@ impl Timeline {
             );
             return Ok(());
         }
-        let rows = usize::from(area.height);
-        self.page = rows.saturating_sub(2).max(1);
-        let total = self.height + self.live.as_ref().map_or(0, |b| b.rows);
-        self.offset = self.offset.min(total.saturating_sub(rows));
-        let top = total.saturating_sub(self.offset + rows);
+        self.viewport = area.height;
+        let rows = usize::from(self.viewport);
+        let max = self.max_offset();
+        self.offset = self.offset.min(max);
+        let top = max - self.offset;
+        if max > 0 {
+            let bar = Scrollbar::default()
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some("│"))
+                .track_style(RULE)
+                .thumb_style(ACCENT);
+            let mut state = ScrollbarState::new(max + 1)
+                .position(top)
+                .viewport_content_length(rows);
+            frame.render_stateful_widget(bar, bounds, &mut state);
+        }
         let mut y = 0;
         for block in self.blocks.iter().chain(self.live.iter()) {
             let bottom = y + block.rows;

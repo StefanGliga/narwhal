@@ -52,9 +52,13 @@ fn a_draft_and_its_attachment_follow_the_chat_across_navigation() -> Result<()> 
     press(&mut ui, &mut session, KeyCode::Enter)?;
     ui.paste("first line\r\n\tsecond line");
     press(&mut ui, &mut session, KeyCode::Tab)?;
+    press(&mut ui, &mut session, KeyCode::Down)?;
+    press(&mut ui, &mut session, KeyCode::Enter)?;
     ui.paste("group only");
     press(&mut ui, &mut session, KeyCode::Enter)?;
     press(&mut ui, &mut session, KeyCode::BackTab)?;
+    press(&mut ui, &mut session, KeyCode::Up)?;
+    press(&mut ui, &mut session, KeyCode::Tab)?;
     press(&mut ui, &mut session, KeyCode::Enter)?;
     let common = session.store().history(&Chat::common(), None, 10)?;
     assert_eq!(common.len(), 1);
@@ -71,6 +75,8 @@ fn observing_a_dm_does_not_grant_posting_rights() -> Result<()> {
     let (_root, mut session) = historical_session()?;
     let mut ui = Ui::new(&session)?;
     press(&mut ui, &mut session, KeyCode::BackTab)?;
+    press(&mut ui, &mut session, KeyCode::Up)?;
+    press(&mut ui, &mut session, KeyCode::Enter)?;
     for (width, height) in [(45, 14), (120, 25)] {
         let rendered = screen(&mut ui, &session, width, height)?;
         assert!(rendered.contains("internal findings"));
@@ -87,6 +93,34 @@ fn observing_a_dm_does_not_grant_posting_rights() -> Result<()> {
             .history(&Chat::common(), None, 1)?
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn arrows_scroll_with_an_empty_composer_and_edit_a_multiline_draft() -> Result<()> {
+    let (_root, mut session) = historical_session()?;
+    let mut ui = Ui::new(&session)?;
+    let message = format!("beginning {} end-marker", "wrapped text ".repeat(45));
+    session.post(&Chat::common(), &message, &[])?;
+    let tail = screen(&mut ui, &session, 52, 17)?;
+    assert!(tail.contains("end-marker") && !tail.contains("beginning"));
+    for _ in 0..20 {
+        press(&mut ui, &mut session, KeyCode::Up)?;
+    }
+    assert!(screen(&mut ui, &session, 52, 17)?.contains("beginning"));
+    for _ in 0..20 {
+        press(&mut ui, &mut session, KeyCode::Down)?;
+    }
+    assert!(screen(&mut ui, &session, 52, 17)?.contains("end-marker"));
+
+    ui.paste("one\ntwo");
+    press(&mut ui, &mut session, KeyCode::Up)?;
+    ui.paste("!");
+    press(&mut ui, &mut session, KeyCode::Down)?;
+    ui.paste("?");
+    press(&mut ui, &mut session, KeyCode::Enter)?;
+    let posted = session.store().history(&Chat::common(), None, 1)?;
+    assert_eq!(posted[0].message, "one!\ntwo?");
     Ok(())
 }
 

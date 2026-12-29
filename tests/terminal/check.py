@@ -50,6 +50,14 @@ model = "test"
         tmux("send-keys", "-l", text)
         tmux("send-keys", "Enter")
 
+    def wheel(button, count):
+        # send-keys can inject bytes even if the TUI never asked for mouse
+        # reports. Require the same negotiation a real terminal would see.
+        modes = tmux("display-message", "-p", "#{mouse_any_flag} #{mouse_sgr_flag}")
+        if modes.strip() != "1 1":
+            raise RuntimeError("The terminal is not sending SGR mouse events")
+        tmux("send-keys", "-l", f"\x1b[<{button};25;6M" * count)
+
     def launch(*flags):
         # Only the test client and its Python interpreter are on the agent PATH.
         tmux(
@@ -95,11 +103,17 @@ model = "test"
         expect("running with unrestricted permissions")
         type_line("/open #common")
         expect("To #common", absent="inspect this group")
-        tmux("send-keys", "Tab")
+        tmux("resize-window", "-x", "50", "-y", "20")
+        tmux("send-keys", "Tab", "Down")
+        nav = expect("#pair", absent="To #common")
+        if not re.search(r"#pair\s+1\b", nav):
+            raise RuntimeError(f"Hidden conversation lost its unread message\n{nav}")
+        tmux("send-keys", "Enter")
         expect("inspect this group")
+        tmux("resize-window", "-x", "120", "-y", "34")
         type_line("unwanted post")
         expect("You cannot post here")
-        tmux("send-keys", "BTab", "BTab")
+        tmux("send-keys", "BTab", "Up", "Up", "Tab")
         expect("review done")
         close()
 
@@ -148,6 +162,18 @@ model = "test"
         tmux("resize-window", "-x", "50", "-y", "16")
         type_line("/open #common")
         expect("To #common")
+        tmux("send-keys", "Tab")
+        expect("@beta", absent="To #common")
+        tmux("send-keys", "Tab")
+        expect("To #common")
+        type_line("first-marker " + "wrapped text " * 70 + "last-marker")
+        expect("last-marker", absent="first-marker")
+        tmux("send-keys", "-l", "unsent draft")
+        wheel(64, 12)
+        expect("first-marker", absent="last-marker")
+        wheel(65, 12)
+        expect("last-marker", absent="first-marker")
+        expect("unsent draft")
         close()
     finally:
         tmux("kill-server")
@@ -161,4 +187,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         check(args.binary.resolve(strict=True), Path(tmp))
-    print("Terminal, routing, resume, decisions and interruption passed.")
+    print("Terminal navigation, scrolling, routing, recovery and decisions passed.")
