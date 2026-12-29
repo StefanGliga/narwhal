@@ -14,7 +14,7 @@ use crate::{
     chat::{Channel, Chat, Handle, MessageId, Outcome},
     config::{Agent, Permissions, Policy},
     mcp::Change,
-    runtime::{Delivery, Event, Input, Launch, Request, Runtime, Usage},
+    runtime::{Delivery, Event, Input, Launch, Request, RequestId, Runtime, Usage},
     store::{Image, Posted, Store},
 };
 
@@ -108,10 +108,24 @@ impl Session {
         &self.requests
     }
 
-    pub fn respond(&mut self, answer: impl FnOnce(&Request) -> Result<()>) -> Result<()> {
-        let (_, request) = self.requests.front().context("no pending requests")?;
+    pub fn request(&self, who: &Handle, id: &RequestId) -> Option<&Request> {
+        self.requests
+            .iter()
+            .find_map(|(owner, request)| (owner == who && request.id == *id).then_some(request))
+    }
+
+    /// A decision belongs to the exact provider request the user reviewed.
+    /// Different agents can reuse the same JSON-RPC identifier.
+    pub fn respond(
+        &mut self,
+        who: &Handle,
+        id: &RequestId,
+        answer: impl FnOnce(&Request) -> Result<()>,
+    ) -> Result<()> {
+        let request = self.request(who, id).context("request expired")?;
         answer(request)?;
-        self.requests.pop_front();
+        self.requests
+            .retain(|(owner, req)| owner != who || req.id != *id);
         Ok(())
     }
 

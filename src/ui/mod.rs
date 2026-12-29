@@ -261,10 +261,7 @@ impl Ui {
 
     fn update(&mut self, session: &Session, update: Update) -> Result<()> {
         if let Some(Panel::Review { who, id, .. }) = &self.panel
-            && !session
-                .requests()
-                .front()
-                .is_some_and(|(owner, request)| owner == who && request.id == *id)
+            && session.request(who, id).is_none()
         {
             self.panel = None;
             self.info = Some("Request is no longer active".into());
@@ -322,17 +319,19 @@ impl Ui {
                 session.fresh_context(name)?;
                 self.panel = None;
             }
-            (Some(Panel::Review { .. }), KeyCode::Char('y')) if ctrl => {
-                session.respond(Request::allow)?;
+            (Some(Panel::Review { who, id, .. }), KeyCode::Char('y')) if ctrl => {
+                session.respond(who, id, Request::allow)?;
                 self.panel = None;
             }
-            (Some(Panel::Review { .. }), KeyCode::Char('n')) if ctrl => {
-                session.respond(Request::deny)?;
+            (Some(Panel::Review { who, id, .. }), KeyCode::Char('n')) if ctrl => {
+                session.respond(who, id, Request::deny)?;
                 self.panel = None;
             }
-            (Some(Panel::Review { input, .. }), KeyCode::Enter) if key.modifiers.is_empty() => {
+            (Some(Panel::Review { who, id, input }), KeyCode::Enter)
+                if key.modifiers.is_empty() =>
+            {
                 let text = input.lines().join("\n");
-                session.respond(|request| request.answer(&text))?;
+                session.respond(who, id, |request| request.answer(&text))?;
                 self.panel = None;
             }
             (Some(Panel::Review { input, .. }), _) => edit(input, key),

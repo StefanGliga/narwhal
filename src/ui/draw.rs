@@ -458,8 +458,8 @@ impl Ui {
                     format!("/model {name} MODEL [EFFORT]"),
                 )
             }
-            Panel::Review { who, input, .. } => {
-                let Some((_, request)) = session.requests().front() else {
+            Panel::Review { who, id, input } => {
+                let Some(request) = session.request(who, id) else {
                     return Ok(());
                 };
                 if !request.is_permission() {
