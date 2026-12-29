@@ -1,0 +1,251 @@
+use anyhow::Result;
+use impartial_narwhal::{session::Session, store::Activity};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Stylize},
+    text::{Line, Span, Text},
+    widgets::{Paragraph, Wrap},
+};
+
+use super::{ACCENT, ERROR, QUIET, View, WARN, plain, timestamp};
+
+const PAGE: u32 = 64;
+
+/// Scroll in rendered rows. When the user pages back, the visible history
+/// stays anchored while new messages arrive below it.
+#[derive(Default)]
+pub(super) struct Timeline {
+    offset: usize,
+    page: usize,
+    width: u16,
+    height: usize,
+    count: u32,
+    blocks: Vec<Block>,
+    dirty: bool,
+    older: bool,
+}
+
+struct Block {
+    paragraph: Paragraph<'static>,
+    rows: usize,
+}
+
+impl Block {
+    fn new(width: u16, header: Line<'static>, body: Text<'static>) -> Self {
+        let mut text = Text::from(header);
+        text.extend(body);
+        text.push_line("");
+        let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+        let rows = paragraph.line_count(width);
+        Self { paragraph, rows }
+    }
+}
+
+impl Timeline {
+    pub(super) fn changed(&mut self) {
+        self.dirty = true;
+    }
+    pub(super) fn page_up(&mut self) {
+        self.offset += self.page;
+        if self.older && self.offset + self.page >= self.height {
+            self.count = self.count.saturating_add(PAGE);
+            self.dirty = true;
+        }
+    }
+    pub(super) fn page_down(&mut self) {
+        self.offset = self.offset.saturating_sub(self.page);
+    }
+    pub(super) fn end(&mut self) {
+        self.offset = 0;
+        if self.count > PAGE {
+            self.count = PAGE;
+            self.dirty = true;
+        }
+    }
+    pub(super) fn scrolled(&self) -> bool {
+        self.offset > 0
+    }
+
+    fn load(&mut self, session: &Session, view: &View, width: u16) -> Result<()> {
+        let count = self.count.max(PAGE);
+        let store = session.store();
+        let blocks: Vec<_> = match view {
+            View::Chat(chat) => {
+                let messages = store.history(chat, None, count)?;
+                self.older = messages.len() == count as usize;
+                let directory = store.directory();
+                messages
+                    .into_iter()
+                    .map(|message| {
+                        let color = if message.from == directory.human {
+                            ACCENT
+                        } else {
+                            peer_color(&message.from.to_string())
+                        };
+                        let header = Line::from(vec![
+                            message.from.to_string().fg(color).bold(),
+                            format!(
+                                "   {}  ·  #{}",
+                                timestamp(message.sent_at, "%R"),
+                                message.id.0
+                            )
+                            .fg(QUIET),
+                        ]);
+                        let mut body = markdown(&message.message, width);
+                        for image in message.images {
+                            body.push_line(format!("▧  {}", plain(&image)).fg(WARN));
+                        }
+                        Block::new(width, header, body)
+                    })
+                    .collect()
+            }
+            View::Agent(name) => {
+                let entries = store.activity(name, count)?;
+                self.older = entries.len() == count as usize;
+                entries
+                    .into_iter()
+                    .map(|entry| activity(entry, width))
+                    .collect()
+            }
+        };
+        let height = blocks.iter().map(|block| block.rows).sum::<usize>();
+        if self.offset > 0 && self.count == count && self.width == width {
+            self.offset += height.saturating_sub(self.height);
+        }
+        self.blocks = blocks;
+        self.height = height;
+        self.width = width;
+        self.count = count;
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub(super) fn render(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        session: &Session,
+        view: &View,
+    ) -> Result<()> {
+        if area.is_empty() {
+            return Ok(());
+        }
+        if self.dirty || self.width != area.width {
+            self.load(session, view, area.width)?;
+        }
+        let live = match view {
+            View::Agent(name) => session.agents()[name]
+                .streaming
+                .as_ref()
+                .map(|(label, text)| {
+                    Block::new(
+                        area.width,
+                        Line::from(format!("{label}  …").fg(ACCENT)),
+                        Text::raw(plain(text)),
+                    )
+                }),
+            View::Chat(_) => None,
+        };
+        if self.blocks.is_empty() && live.is_none() {
+            let placeholder = match view {
+                View::Agent(_) => "Private activity will appear here.",
+                View::Chat(_) if !view.writable(session) => {
+                    "Observing this conversation. You are not a participant."
+                }
+                View::Chat(chat) if *chat == impartial_narwhal::chat::Chat::common() => {
+                    "Send a message to everyone. Use Tab to switch chats and inspect an agent’s work."
+                }
+                _ => "No messages yet.",
+            };
+            frame.render_widget(
+                Paragraph::new(placeholder)
+                    .fg(QUIET)
+                    .wrap(Wrap { trim: false }),
+                area,
+            );
+            return Ok(());
+        }
+        let rows = usize::from(area.height);
+        self.page = rows.saturating_sub(2).max(1);
+        let total = self.height + live.as_ref().map_or(0, |b| b.rows);
+        self.offset = self.offset.min(total.saturating_sub(rows));
+        let top = total.saturating_sub(self.offset + rows);
+        let mut y = 0;
+        for block in self.blocks.iter().chain(live.iter()) {
+            let bottom = y + block.rows;
+            if bottom > top && y < top + rows {
+                let start = y.max(top);
+                let end = bottom.min(top + rows);
+                let rect = Rect::new(
+                    area.x,
+                    area.y + (start - top) as u16,
+                    area.width,
+                    (end - start) as u16,
+                );
+                let scroll = u16::try_from(start - y).unwrap_or(u16::MAX);
+                frame.render_widget(block.paragraph.clone().scroll((scroll, 0)), rect);
+            }
+            y = bottom;
+        }
+        Ok(())
+    }
+}
+
+fn activity(entry: Activity, width: u16) -> Block {
+    let label = entry.label.as_str();
+    let color = match label {
+        "Incoming" => ACCENT,
+        "Warning" | "Error" | "Offline" => ERROR,
+        "Tool" | "Command" | "Edit" => WARN,
+        "Assistant" => Color::Indexed(111),
+        _ => QUIET,
+    };
+    let header = Line::from(vec![
+        plain(label).fg(color).bold(),
+        format!("   {}", timestamp(entry.created, "%T")).fg(QUIET),
+    ]);
+    let text = match label {
+        "Assistant" | "Plan" => markdown(&entry.body, width),
+        "Edit" => Text::from(
+            plain(&entry.body)
+                .lines()
+                .map(|s| {
+                    let color = match s.chars().next() {
+                        Some('+') => Color::Indexed(114),
+                        Some('-') => ERROR,
+                        _ => Color::Reset,
+                    };
+                    Line::from(s.to_owned()).fg(color)
+                })
+                .collect::<Vec<_>>(),
+        ),
+        _ => Text::raw(plain(&entry.body)),
+    };
+    Block::new(width, header, text)
+}
+
+fn markdown(source: &str, width: u16) -> Text<'static> {
+    let options = tui_markdown::Options::default().table_width(width);
+    let clean = plain(source);
+    let parsed = tui_markdown::from_str_with_options(&clean, &options);
+    let lines = parsed
+        .lines
+        .into_iter()
+        .map(|line| {
+            let spans = line
+                .spans
+                .into_iter()
+                .map(|span| Span::styled(span.content.into_owned(), span.style))
+                .collect::<Vec<_>>();
+            Line::from(spans).style(line.style)
+        })
+        .collect::<Vec<_>>();
+    Text::from(lines).style(parsed.style)
+}
+
+pub(super) fn peer_color(name: &str) -> Color {
+    const COLORS: [u8; 6] = [111, 180, 141, 115, 210, 153];
+    let index = name.bytes().map(usize::from).sum::<usize>() % COLORS.len();
+    Color::Indexed(COLORS[index])
+}

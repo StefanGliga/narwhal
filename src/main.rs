@@ -1,24 +1,101 @@
-use std::path::PathBuf;
+mod ui;
 
-use anyhow::Result;
+use std::{io::IsTerminal, path::PathBuf};
+
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use impartial_narwhal::mcp;
+use impartial_narwhal::{config::Config, mcp, session::Session, store::Store};
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version, about, args_conflicts_with_subcommands = false)]
 struct Cli {
+    /// Work in this checkout.
+    #[arg(short = 'C', long, default_value = ".", global = true)]
+    cwd: PathBuf,
+    /// Read the initial roster from a TOML file.
+    #[arg(long, conflicts_with = "resume")]
+    config: Option<PathBuf>,
+    /// Resume the most recent session in this checkout or select one by ID prefix.
+    #[arg(short, long, num_args = 0..=1, default_missing_value = "latest")]
+    resume: Option<String>,
+    /// Parent directory for private session databases.
+    #[arg(long, global = true)]
+    state_dir: Option<PathBuf>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// List saved sessions in this checkout, newest first.
+    Sessions,
+    /// Print the built-in example configuration.
+    Config,
     #[command(hide = true)]
     McpBridge { socket: PathBuf },
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
-        Command::McpBridge { socket } => mcp::relay(&socket),
+    let cli = Cli::parse();
+    match cli.command {
+        Some(Command::McpBridge { socket }) => return mcp::relay(&socket),
+        Some(Command::Config) => {
+            print!("{}", include_str!("../config.example.toml"));
+            return Ok(());
+        }
+        _ => {}
     }
+    let cwd = cli
+        .cwd
+        .canonicalize()
+        .with_context(|| format!("opening {}", cli.cwd.display()))?;
+    ensure!(cwd.is_dir(), "{} is not a directory", cwd.display());
+    let root = match cli.state_dir {
+        Some(dir) => dir,
+        None => dirs::state_dir()
+            .or_else(dirs::data_local_dir)
+            .context("no state directory, pass --state-dir")?
+            .join("narwhal/sessions"),
+    };
+    if matches!(cli.command, Some(Command::Sessions)) {
+        let sessions = Store::list(&root, &cwd)?;
+        if sessions.is_empty() {
+            println!("No saved sessions in {}", cwd.display());
+        }
+        for item in sessions {
+            let title = item
+                .subject
+                .lines()
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("(empty)");
+            println!(
+                "{}  {}  {}",
+                item.id.simple(),
+                ui::timestamp(item.last_message, "%F %R"),
+                ui::plain(title)
+            );
+        }
+        return Ok(());
+    }
+    ensure!(
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+        "Narwhal needs an interactive terminal"
+    );
+    let store = match cli.resume {
+        Some(prefix) => Store::resume(&root, &cwd, &prefix)?,
+        None => Store::create(&root, &cwd, Config::load(cli.config.as_deref())?)?,
+    };
+    let id = store.id.simple();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = rt.block_on(async {
+        let mut session = Session::open(store, std::env::current_exe()?)?;
+        let outcome = ui::run(&mut session).await;
+        let closed = session.shutdown().await;
+        outcome.and(closed)
+    });
+    eprintln!("Resume here with narwhal --resume {id}");
+    result
 }

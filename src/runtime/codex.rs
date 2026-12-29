@@ -295,7 +295,15 @@ fn item_completed(peer: &Peer, item: &Value, streamed: &mut HashSet<String>) {
             } else {
                 &item["result"]["content"]
             };
-            Event::Log("Result", result.to_string())
+            let body = match result.as_array() {
+                Some(items) => items
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                None => result.to_string(),
+            };
+            Event::Log("Result", body)
         }
         Some("fileChange") => Event::Log(
             "Edit result",

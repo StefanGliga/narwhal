@@ -367,7 +367,11 @@ impl Session {
             Event::Resolved(id) => self
                 .requests
                 .retain(|(who, req)| who != &name || req.id != id),
-            Event::Log(label, body) => self.store.record(&name, label, &body)?,
+            Event::Log(label, body) => {
+                if !body.trim().is_empty() {
+                    self.store.record(&name, label, &body)?;
+                }
+            }
             Event::Delta(label, text) => {
                 if self.agents[&name]
                     .streaming

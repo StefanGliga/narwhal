@@ -45,6 +45,25 @@ struct OptionText {
     description: String,
 }
 
+fn describe(params: &Value, fields: &[(&str, &str)]) -> Result<String> {
+    let mut lines = Vec::new();
+    for (key, label) in fields {
+        let value = &params[*key];
+        if value.is_null() {
+            continue;
+        }
+        let text = match value.as_str() {
+            Some(text) => text.to_owned(),
+            None => serde_json::to_string_pretty(value)?,
+        };
+        lines.push(format!("{label}  {text}"));
+    }
+    if lines.is_empty() {
+        return Ok(serde_json::to_string_pretty(params)?);
+    }
+    Ok(lines.join("\n\n"))
+}
+
 impl Request {
     pub(super) fn parse(
         id: RequestId,
@@ -68,19 +87,68 @@ impl Request {
                 let allow = select("allow_once").context("no one-time approval option")?;
                 let deny = select("reject_once")
                     .unwrap_or_else(|| json!({"outcome":{"outcome":"cancelled"}}));
-                details = serde_json::to_string_pretty(&p["toolCall"])?;
+                details = describe(
+                    &p["toolCall"],
+                    &[
+                        ("title", "Action"),
+                        ("rawInput", "Arguments"),
+                        ("locations", "Files"),
+                        ("content", "Details"),
+                    ],
+                )?;
                 ("Tool permission", Form::Permission(allow), deny)
             }
-            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                details = serde_json::to_string_pretty(&p)?;
+            "item/commandExecution/requestApproval" => {
+                details = describe(
+                    &p,
+                    &[
+                        ("command", "Command"),
+                        ("cwd", "Directory"),
+                        ("reason", "Reason"),
+                        ("networkApprovalContext", "Network access"),
+                        ("environmentId", "Environment"),
+                    ],
+                )?;
+                let decisions = p["availableDecisions"].as_array();
+                let allowed =
+                    |choice: &str| decisions.is_none_or(|list| list.iter().any(|o| o == choice));
+                ensure!(allowed("accept"), "one-time approval unavailable");
+                let deny = if allowed("decline") {
+                    "decline"
+                } else {
+                    "cancel"
+                };
                 (
-                    "Approve action",
+                    "Run command",
+                    Form::Permission(json!({"decision":"accept"})),
+                    json!({"decision":deny}),
+                )
+            }
+            "item/fileChange/requestApproval" => {
+                details = describe(
+                    &p,
+                    &[
+                        ("reason", "Reason"),
+                        ("grantRoot", "Write access"),
+                        ("diff", "Proposed changes"),
+                    ],
+                )?;
+                (
+                    "Apply file changes",
                     Form::Permission(json!({"decision":"accept"})),
                     json!({"decision":"decline"}),
                 )
             }
             "item/permissions/requestApproval" => {
-                details = serde_json::to_string_pretty(&p)?;
+                details = describe(
+                    &p,
+                    &[
+                        ("permissions", "Requested access"),
+                        ("cwd", "Directory"),
+                        ("reason", "Reason"),
+                        ("environmentId", "Environment"),
+                    ],
+                )?;
                 (
                     "Grant permissions for this turn",
                     Form::Permission(json!({"permissions":p["permissions"],"scope":"turn"})),
@@ -128,12 +196,18 @@ impl Request {
         })
     }
 
+    pub fn is_permission(&self) -> bool {
+        matches!(self.form, Form::Permission(_))
+    }
+
     pub fn hint(&self) -> &'static str {
         match &self.form {
-            Form::Permission(_) => "/allow once or /deny",
-            Form::Questions(ids) if ids.len() == 1 => "/answer TEXT or /deny",
-            Form::Questions(_) => "/answer with one line per question or /deny",
-            Form::Elicitation => "/answer JSON or /deny",
+            Form::Permission(_) => "Ctrl+Y allow once  ·  Ctrl+N deny",
+            Form::Questions(ids) if ids.len() == 1 => {
+                "Type a reply and press Enter  ·  Ctrl+N deny"
+            }
+            Form::Questions(_) => "One answer per line  ·  Enter submit  ·  Ctrl+N deny",
+            Form::Elicitation => "Enter a JSON object  ·  Enter submit  ·  Ctrl+N deny",
         }
     }
 
@@ -151,7 +225,7 @@ impl Request {
     pub fn answer(&self, text: &str) -> Result<()> {
         ensure!(!text.trim().is_empty(), "empty answer");
         let value = match &self.form {
-            Form::Permission(_) => bail!("use /allow or /deny"),
+            Form::Permission(_) => bail!("use Ctrl+Y to allow once or Ctrl+N to deny"),
             Form::Questions(ids) => {
                 let lines = if ids.len() == 1 {
                     vec![text]

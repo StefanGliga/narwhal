@@ -1,0 +1,113 @@
+//! Exercise the same inputs as the terminal. No native runtimes are launched.
+
+use impartial_narwhal::store::Store;
+use ratatui::{Terminal, backend::TestBackend};
+
+use super::*;
+
+fn historical_session() -> Result<(tempfile::TempDir, Session)> {
+    let root = tempfile::tempdir()?;
+    let config = toml::from_str(include_str!("../../config.example.toml"))?;
+    let mut store = Store::create(root.path(), root.path(), config)?;
+    let a: Handle = "@astra".parse()?;
+    let n: Handle = "@neon".parse()?;
+    let user = store.directory().human.clone();
+    store.create_group(&user, "#group".parse()?, [a.clone()].into())?;
+    let dm = Chat::direct(a.clone(), n.clone())?;
+    store.post(&a, &dm, "internal findings", &[])?;
+    store.detach(&a)?;
+    store.detach(&n)?;
+    Ok((root, Session::open(store, std::env::current_exe()?)?))
+}
+
+fn press(ui: &mut Ui, session: &mut Session, key: KeyCode) -> Result<()> {
+    ui.key(session, KeyEvent::new(key, KeyModifiers::NONE))
+}
+
+fn screen(ui: &mut Ui, session: &Session, width: u16, height: u16) -> Result<String> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+    terminal.draw(|frame| ui.draw(frame, session).unwrap())?;
+    let buffer = terminal.backend().buffer();
+    Ok(buffer
+        .content()
+        .chunks(usize::from(width))
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[test]
+fn a_draft_and_its_attachment_follow_the_chat_across_navigation() -> Result<()> {
+    let (root, mut session) = historical_session()?;
+    let mut ui = Ui::new(&session)?;
+    let png = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDvZAQAAAABJRU5ErkJggg==",
+    )?;
+    std::fs::write(root.path().join("test image.png"), &png)?;
+    ui.paste("/image test image.png");
+    press(&mut ui, &mut session, KeyCode::Enter)?;
+    ui.paste("first line\r\nsecond line");
+    press(&mut ui, &mut session, KeyCode::Tab)?;
+    ui.paste("group only");
+    press(&mut ui, &mut session, KeyCode::Enter)?;
+    press(&mut ui, &mut session, KeyCode::BackTab)?;
+    press(&mut ui, &mut session, KeyCode::Enter)?;
+    let common = session.store().history(&Chat::common(), None, 10)?;
+    assert_eq!(common.len(), 1);
+    assert_eq!(common[0].message, "first line\nsecond line");
+    assert_eq!(session.store().images(common[0].id)?[0].data, png);
+    let group = session.store().history(&"#group".parse()?, None, 10)?;
+    assert_eq!(group[0].message, "group only");
+    assert!(group[0].images.is_empty());
+    Ok(())
+}
+
+#[test]
+fn observing_a_dm_does_not_grant_posting_rights() -> Result<()> {
+    let (_root, mut session) = historical_session()?;
+    let mut ui = Ui::new(&session)?;
+    press(&mut ui, &mut session, KeyCode::BackTab)?;
+    for (width, height) in [(45, 14), (120, 25)] {
+        let rendered = screen(&mut ui, &session, width, height)?;
+        assert!(rendered.contains("internal findings"));
+    }
+    ui.paste("accidental submission");
+    assert!(press(&mut ui, &mut session, KeyCode::Enter).is_err());
+    let history = session
+        .store()
+        .history(&"@astra+@neon".parse()?, None, 10)?;
+    assert_eq!(history.len(), 1);
+    assert!(
+        session
+            .store()
+            .history(&Chat::common(), None, 1)?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn scrollback_reaches_archived_messages_and_can_follow_the_tail_again() -> Result<()> {
+    let (_root, mut session) = historical_session()?;
+    for n in 0..96 {
+        session.post(&Chat::common(), &format!("letter {n:03}"), &[])?;
+    }
+    let mut ui = Ui::new(&session)?;
+    let mut visible = screen(&mut ui, &session, 80, 26)?;
+    assert!(visible.contains("letter 095"));
+    for _ in 0..40 {
+        press(&mut ui, &mut session, KeyCode::PageUp)?;
+        visible = screen(&mut ui, &session, 80, 26)?;
+        if visible.contains("letter 000") {
+            break;
+        }
+    }
+    assert!(visible.contains("letter 000"));
+    ui.key(
+        &mut session,
+        KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL),
+    )?;
+    assert!(screen(&mut ui, &session, 80, 26)?.contains("letter 095"));
+    Ok(())
+}
