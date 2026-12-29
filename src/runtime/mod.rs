@@ -25,7 +25,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
     chat::{MessageId, Outcome},
-    config::{Agent, Backend},
+    config::{Agent, Backend, Permissions},
     mcp::{Bridge, Call},
     store::{Image, NativeSession},
 };
@@ -117,6 +117,7 @@ impl Runtime {
 
 pub struct Launch {
     pub agent: Agent,
+    pub permissions: Permissions,
     pub native: NativeSession,
     pub workspace: PathBuf,
     pub executable: PathBuf,
@@ -135,7 +136,7 @@ async fn run(
     let command_path = launch.executable;
     let mut cmd = match agent.backend {
         Backend::Codex => codex::command(&command_path, &bridge.path)?,
-        Backend::Agy => agy::command(agent),
+        Backend::Agy => agy::command(launch.permissions),
     };
     let mut child = cmd
         .current_dir(workspace)
@@ -163,7 +164,9 @@ async fn run(
     let session = async {
         let cwd = workspace.to_str().context("workspace must be UTF-8")?;
         match agent.backend {
-            Backend::Codex => codex::run(&mut peer, agent, native.id, cwd).await,
+            Backend::Codex => {
+                codex::run(&mut peer, agent, launch.permissions, native.id, cwd).await
+            }
             Backend::Agy => {
                 agy::run(
                     &mut peer,

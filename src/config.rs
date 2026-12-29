@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -10,6 +14,10 @@ use crate::chat::Handle;
 pub struct Config {
     pub human: Handle,
     pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub yolo: bool,
+    #[serde(default)]
+    pub permissions: BTreeMap<Handle, Permissions>,
 }
 
 impl Config {
@@ -25,6 +33,19 @@ impl Config {
             None => toml::from_str(include_str!("../config.example.toml"))?,
         };
         Self::check(config)
+    }
+
+    pub fn policy(&self, command_line: Option<bool>) -> Policy {
+        let default = if command_line.unwrap_or(self.yolo) {
+            Permissions::Unrestricted
+        } else {
+            Permissions::Native
+        };
+        let overrides = match command_line {
+            Some(_) => BTreeMap::new(),
+            None => self.permissions.clone(),
+        };
+        Policy { default, overrides }
     }
 
     pub fn check(self) -> Result<Self> {
@@ -51,8 +72,6 @@ pub struct Agent {
     pub effort: Option<String>,
     #[serde(default)]
     pub instructions: String,
-    #[serde(default)]
-    pub permissions: Permissions,
 }
 
 impl Agent {
@@ -82,4 +101,17 @@ pub enum Permissions {
     #[default]
     Native,
     Unrestricted,
+}
+
+/// Permissions come from the current invocation, never from a session database.
+#[derive(Debug, Default)]
+pub struct Policy {
+    default: Permissions,
+    overrides: BTreeMap<Handle, Permissions>,
+}
+
+impl Policy {
+    pub fn for_agent(&self, name: &Handle) -> Permissions {
+        self.overrides.get(name).copied().unwrap_or(self.default)
+    }
 }

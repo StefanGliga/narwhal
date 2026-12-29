@@ -12,7 +12,11 @@ use impartial_narwhal::{
 use tokio::time::timeout;
 
 fn open(store: Store) -> Result<Session> {
-    Session::open(store, env!("CARGO_BIN_EXE_narwhal").into())
+    Session::open(
+        store,
+        env!("CARGO_BIN_EXE_narwhal").into(),
+        Default::default(),
+    )
 }
 
 fn start(root: &Path) -> Result<Session> {

@@ -7,13 +7,17 @@ use clap::{Parser, Subcommand};
 use impartial_narwhal::{config::Config, mcp, session::Session, store::Store};
 
 #[derive(Parser)]
-#[command(version, about, args_conflicts_with_subcommands = false)]
+#[command(version, about)]
 struct Cli {
     /// Work in this checkout.
     #[arg(short = 'C', long, default_value = ".", global = true)]
     cwd: PathBuf,
-    /// Read the initial roster from a TOML file.
-    #[arg(long, conflicts_with = "resume")]
+    /// Disable native permission checks for all agents on this launch, including on resume.
+    /// Use --yolo=false to force native permissions. Only enable in trusted workspaces.
+    #[arg(long,num_args=0..=1,require_equals=true,default_missing_value="true")]
+    yolo: Option<bool>,
+    /// Read permissions and the initial roster from a TOML file.
+    #[arg(long)]
     config: Option<PathBuf>,
     /// Resume the most recent session in this checkout or select one by ID prefix.
     #[arg(short, long, num_args = 0..=1, default_missing_value = "latest")]
@@ -82,16 +86,18 @@ fn main() -> Result<()> {
         std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
         "Narwhal needs an interactive terminal"
     );
+    let config = Config::load(cli.config.as_deref())?;
+    let policy = config.policy(cli.yolo);
     let store = match cli.resume {
         Some(prefix) => Store::resume(&root, &cwd, &prefix)?,
-        None => Store::create(&root, &cwd, Config::load(cli.config.as_deref())?)?,
+        None => Store::create(&root, &cwd, config)?,
     };
     let id = store.id.simple();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     let result = rt.block_on(async {
-        let mut session = Session::open(store, std::env::current_exe()?)?;
+        let mut session = Session::open(store, std::env::current_exe()?, policy)?;
         let outcome = ui::run(&mut session).await;
         let closed = session.shutdown().await;
         outcome.and(closed)

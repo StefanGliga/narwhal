@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -30,26 +31,22 @@ pub(super) fn command(executable: &Path, socket: &Path) -> Result<Command> {
 pub(super) async fn run(
     peer: &mut Peer,
     agent: &Agent,
+    permissions: Permissions,
     native: Option<String>,
     cwd: &str,
 ) -> Result<()> {
-    peer.call("initialize", json!({"clientInfo":rpc::client_info()}))
-        .await?;
+    peer.call(
+        "initialize",
+        json!({"clientInfo":rpc::client_info(),"capabilities":{"experimentalApi":true}}),
+    )
+    .await?;
     peer.notify("initialized", json!({})).await?;
     let models = models(peer).await?;
-    let mut params = json!({"cwd":cwd, "model":agent.model});
-    if agent.permissions == Permissions::Unrestricted {
-        params["sandbox"] = json!("danger-full-access");
-        params["approvalPolicy"] = json!("never");
-    }
-    let method = if let Some(id) = native {
-        params["threadId"] = json!(id);
-        params["excludeTurns"] = json!(true);
-        "thread/resume"
-    } else {
-        "thread/start"
+    let params = json!({"cwd":cwd, "model":agent.model});
+    let response = match native {
+        None => peer.call("thread/start", params).await?,
+        Some(id) => resume(peer, params, id).await?,
     };
-    let response = peer.call(method, params).await?;
     let thread = string(&response, "/thread/id")?;
     ensure!(
         response["model"] == agent.model,
@@ -62,12 +59,26 @@ pub(super) async fn run(
         models,
     });
 
+    if permissions == Permissions::Unrestricted {
+        peer.emit(Event::Log(
+            "Codex policy",
+            "Unrestricted turns · no approvals".into(),
+        ));
+    } else if let Some(sandbox) = response["sandbox"]["type"].as_str() {
+        let approval = &response["approvalPolicy"];
+        peer.emit(Event::Log(
+            "Codex policy",
+            format!("{sandbox} · approvals {approval}"),
+        ));
+    }
     let mut turns = Turns::default();
     let mut streamed = HashSet::new();
     loop {
         match peer.next().await? {
             Step::Input(Input::Deliver(delivery)) => {
-                turns.deliver(peer, &thread, agent, delivery).await?;
+                turns
+                    .deliver(peer, &thread, agent, permissions, delivery)
+                    .await?;
             }
             Step::Input(Input::Interrupt) => {
                 if let Some(id) = turns.active.take() {
@@ -129,6 +140,55 @@ pub(super) async fn run(
     }
 }
 
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Policy {
+    approval_policy: Value,
+    approvals_reviewer: String,
+    active_permission_profile: Option<Profile>,
+    sandbox: Value,
+}
+
+#[derive(Deserialize, PartialEq)]
+struct Profile {
+    id: String,
+}
+
+// A resumed Codex thread otherwise inherits the last turn's permissions,
+// including a previous --yolo. config/read can omit trust-derived defaults.
+// An ephemeral thread resolves the actual policy without issuing a model call.
+async fn resume(peer: &mut Peer, mut params: Value, id: String) -> Result<Value> {
+    let mut probe = params.clone();
+    probe["ephemeral"] = json!(true);
+    let fresh = peer.call("thread/start", probe).await?;
+    let temporary = string(&fresh, "/thread/id")?;
+    peer.call("thread/unsubscribe", json!({"threadId":temporary}))
+        .await?;
+    let policy: Policy = serde_json::from_value(fresh).context("reading Codex's current policy")?;
+    params["threadId"] = json!(id);
+    params["excludeTurns"] = json!(true);
+    params["approvalPolicy"] = policy.approval_policy.clone();
+    params["approvalsReviewer"] = json!(policy.approvals_reviewer);
+    if let Some(profile) = &policy.active_permission_profile {
+        params["permissions"] = json!(profile.id);
+    } else {
+        params["sandbox"] = json!(match policy.sandbox["type"].as_str() {
+            Some("readOnly") => "read-only",
+            Some("workspaceWrite") => "workspace-write",
+            Some("dangerFullAccess") => "danger-full-access",
+            _ => anyhow::bail!("Codex did not supply a resumable permission profile"),
+        });
+    }
+    let result = peer.call("thread/resume", params).await?;
+    let resumed: Policy =
+        serde_json::from_value(result.clone()).context("reading resumed Codex policy")?;
+    ensure!(
+        resumed == policy,
+        "Codex resumed with different permissions than a fresh thread. No input sent."
+    );
+    Ok(result)
+}
+
 async fn models(peer: &mut Peer) -> Result<Vec<String>> {
     let mut models = vec![];
     let mut cursor = Value::Null;
@@ -167,6 +227,7 @@ impl Turns {
         peer: &mut Peer,
         thread: &str,
         agent: &Agent,
+        permissions: Permissions,
         delivery: Delivery,
     ) -> Result<()> {
         let mut params = json!({"threadId":thread,"input":delivery.content(Backend::Codex)});
@@ -192,6 +253,12 @@ impl Turns {
                 }
                 Err(e) => return Err(e),
             }
+        }
+        // Thread-level sandbox overrides also persist project trust in Codex's
+        // global config. Turn-level settings scope this choice to the work.
+        if permissions == Permissions::Unrestricted {
+            params["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
+            params["approvalPolicy"] = json!("never");
         }
         if let Some(effort) = &agent.effort {
             params["effort"] = json!(effort);

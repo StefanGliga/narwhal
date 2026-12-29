@@ -11,10 +11,10 @@ use super::{
 use crate::chat::Outcome;
 use crate::config::{Agent, Backend, Permissions};
 
-pub(super) fn command(agent: &Agent) -> Command {
+pub(super) fn command(permissions: Permissions) -> Command {
     let mut cmd = Command::new("agy");
     cmd.arg("acp");
-    if agent.permissions == Permissions::Unrestricted {
+    if permissions == Permissions::Unrestricted {
         cmd.arg("--dangerously-skip-permissions");
     }
     cmd

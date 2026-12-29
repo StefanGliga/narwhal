@@ -2,6 +2,15 @@
 # Used when creating a conversation. Resuming restores its saved agent profiles.
 human = "@user"
 
+# Run all clients without their usual permission checks. Only enable in a
+# trusted environment. --yolo or --yolo=false overrides all config settings.
+yolo = false
+
+# Optional exceptions by handle, including agents added from the TUI.
+# [permissions]
+# "@neon" = "unrestricted"
+# "@astra" = "native"
+
 [[agents]]
 name = "@astra"
 backend = "codex"
@@ -13,5 +22,4 @@ name = "@neon"
 backend = "agy"
 model = "gemini-4-neon"
 effort = "high"
-# permissions = "unrestricted"  # Only for workspaces you fully trust.
 # instructions = "Focus on testing the proposed solution."

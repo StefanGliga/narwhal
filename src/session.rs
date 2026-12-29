@@ -12,7 +12,7 @@ use tokio_stream::{StreamExt, StreamMap, StreamNotifyClose, wrappers::UnboundedR
 
 use crate::{
     chat::{Channel, Chat, Handle, MessageId, Outcome},
-    config::Agent,
+    config::{Agent, Permissions, Policy},
     mcp::Change,
     runtime::{Delivery, Event, Input, Launch, Request, Runtime, Usage},
     store::{Image, Posted, Store},
@@ -21,6 +21,7 @@ use crate::{
 pub struct Session {
     store: Store,
     executable: PathBuf,
+    policy: Policy,
     agents: BTreeMap<Handle, LiveAgent>,
     streams: StreamMap<Handle, StreamNotifyClose<UnboundedReceiverStream<Event>>>,
     requests: VecDeque<(Handle, Request)>,
@@ -29,6 +30,7 @@ pub struct Session {
 
 pub struct LiveAgent {
     runtime: Runtime,
+    pub permissions: Permissions,
     introduction: Option<String>,
     pub status: Status,
     pub models: Vec<String>,
@@ -78,11 +80,12 @@ pub enum Update {
 }
 
 impl Session {
-    pub fn open(store: Store, executable: PathBuf) -> Result<Self> {
+    pub fn open(store: Store, executable: PathBuf, policy: Policy) -> Result<Self> {
         let names: Vec<_> = store.directory().agents.keys().cloned().collect();
         let mut session = Self {
             store,
             executable,
+            policy,
             agents: BTreeMap::new(),
             streams: StreamMap::new(),
             requests: VecDeque::new(),
@@ -121,7 +124,9 @@ impl Session {
         let native = self.store.native(name)?;
         let introduction = (!native.introduced).then(|| directory.introduction(&agent));
         let uncertain = self.store.uncertain(name)?;
+        let permissions = self.policy.for_agent(name);
         let (runtime, stream) = Runtime::start(Launch {
+            permissions,
             agent,
             native,
             workspace: self.store.workspace.clone(),
@@ -131,6 +136,7 @@ impl Session {
             name.clone(),
             LiveAgent {
                 runtime,
+                permissions,
                 introduction,
                 uncertain,
                 status: Status::Connecting,

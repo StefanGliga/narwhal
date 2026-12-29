@@ -3,7 +3,7 @@ use std::{fs::File, io::Read, path::Path};
 use anyhow::{Context, Result, bail, ensure};
 use impartial_narwhal::{
     chat::{Channel, Handle, MessageId},
-    config::{Agent, Backend, Permissions},
+    config::{Agent, Backend},
     store::Image,
 };
 
@@ -43,10 +43,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/model @name MODEL [EFFORT]",
         "Change the model and resume context",
     ),
-    (
-        "/add @name codex|agy MODEL [EFFORT]",
-        "Add a new agent with native permissions",
-    ),
+    ("/add @name codex|agy MODEL [EFFORT]", "Add a new agent"),
     ("/detach @name", "Disconnect an idle agent"),
     ("/attach @name", "Restore a detached agent"),
     ("/restart @name", "Reconnect a failed or idle agent"),
@@ -82,7 +79,6 @@ pub fn parse(input: &str) -> Result<Action> {
             model: (*model).into(),
             effort: effort.first().map(|s| s.to_string()),
             instructions: String::new(),
-            permissions: Permissions::Native,
         }),
         ("/detach", [name]) => Action::Detach(name.parse()?),
         ("/attach", [name]) => Action::Attach(name.parse()?),

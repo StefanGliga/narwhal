@@ -17,7 +17,10 @@ fn historical_session() -> Result<(tempfile::TempDir, Session)> {
     store.post(&a, &dm, "internal findings", &[])?;
     store.detach(&a)?;
     store.detach(&n)?;
-    Ok((root, Session::open(store, std::env::current_exe()?)?))
+    Ok((
+        root,
+        Session::open(store, std::env::current_exe()?, Default::default())?,
+    ))
 }
 
 fn press(ui: &mut Ui, session: &mut Session, key: KeyCode) -> Result<()> {

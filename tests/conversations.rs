@@ -134,3 +134,21 @@ fn detached_agents_keep_their_identity_without_getting_new_work() -> Result<()> 
     assert_eq!(inbox[0].id, after);
     Ok(())
 }
+
+#[test]
+fn permission_overrides_are_scoped_to_the_current_invocation() -> Result<()> {
+    use impartial_narwhal::config::Permissions::{Native, Unrestricted};
+    let mut config: Config = toml::from_str(include_str!("../config.example.toml"))?;
+    let a = handle("@astra");
+    let n = handle("@neon");
+    assert_eq!(config.policy(None).for_agent(&a), Native);
+    config.yolo = true;
+    config.permissions.insert(n.clone(), Native);
+    let configured = config.policy(None);
+    assert_eq!(configured.for_agent(&a), Unrestricted);
+    assert_eq!(configured.for_agent(&n), Native);
+    assert_eq!(configured.for_agent(&handle("@new")), Unrestricted);
+    assert_eq!(config.policy(Some(true)).for_agent(&n), Unrestricted);
+    assert_eq!(config.policy(Some(false)).for_agent(&a), Native);
+    Ok(())
+}

@@ -181,8 +181,8 @@ impl Ui {
                 let profile = &session.store().directory().agents[name];
                 lines.push(Line::from(format!("    {}", profile.model)).fg(QUIET));
                 let mut state = vec![format!("    {text}").fg(color)];
-                if profile.permissions == Permissions::Unrestricted {
-                    state.push("  FULL".fg(WARN).bold());
+                if agent.permissions == Permissions::Unrestricted {
+                    state.push("  YOLO".fg(WARN).bold());
                 }
                 lines.push(Line::from(state));
                 if !agent.uncertain.is_empty() {
@@ -256,9 +256,19 @@ fn header(frame: &mut Frame, area: Rect, session: &Session) {
     };
     let [left, right_area] = Layout::horizontal([Min(1), Length(right_width)]).areas(area);
     let id = store.id.simple().to_string();
+    let access = if session
+        .agents()
+        .values()
+        .any(|agent| agent.permissions == Permissions::Unrestricted)
+    {
+        Span::styled(" YOLO ", WARN).bold()
+    } else {
+        Span::default()
+    };
     frame.render_widget(
         Line::from(vec![
             " NARWHAL ".bg(ACCENT).fg(Color::Black).bold(),
+            access,
             format!("  {}", plain(&workspace)).bold(),
             format!("  ·  {}", &id[..12]).fg(QUIET),
         ]),
