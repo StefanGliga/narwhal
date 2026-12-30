@@ -1,5 +1,5 @@
 use crossterm::event::{Event, KeyCode, KeyEvent};
-use impartial_narwhal::session::Session;
+use impartial_narwhal::{chat::Handle, session::Session};
 use ratatui::{Frame, layout::Rect, style::Stylize, text::Line};
 
 use super::{Draft, QUIET, commands::COMMANDS, controls::Menu};
@@ -51,6 +51,24 @@ impl Draft {
             ["/add", _] => {
                 for backend in session.policy().backends() {
                     suggest(backend.id(), backend.id(), "Harness", true);
+                }
+            }
+            ["/attach"] => {
+                for agent in &directory.detached {
+                    let name = agent.to_string();
+                    suggest(&name, &name, "Reattach agent", false);
+                }
+            }
+            ["/model", name] => {
+                if let Ok(handle) = name.parse::<Handle>()
+                    && let Some(agent) = session.agents().get(&handle)
+                {
+                    for row in &agent.models {
+                        // Codex lists effort choices after the model ID.
+                        if let Some(model) = row.split_whitespace().next() {
+                            suggest(model, row, "", false);
+                        }
+                    }
                 }
             }
             ["/open"] => {
@@ -130,7 +148,7 @@ impl Draft {
             menu.draw(frame, area, options.len(), true, |i| {
                 let option = &options[i];
                 Line::from(vec![
-                    option.usage.clone().bold(),
+                    super::plain(&option.usage).bold(),
                     "  ".into(),
                     option.help.fg(QUIET),
                 ])

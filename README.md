@@ -231,7 +231,7 @@ top loads an earlier page if available. In most terminals, hold Shift while
 dragging to select text.
 
 Type `/` to see matching commands. Use ↑ / ↓ to select and **Tab** to
-complete the command or a suggested chat or agent. **Enter** runs the
+complete commands, chats, handles, harness names and running clients’ model IDs. **Enter** runs the
 typed command. **Esc** hides suggestions so Tab can switch focus again.
 
 Start a message with `//` to send a literal leading slash. Names are

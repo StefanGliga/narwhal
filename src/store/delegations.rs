@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Transaction, params};
@@ -83,20 +83,16 @@ impl Store {
             })?;
         let tx = self.db.transaction()?;
         // Detached participants still own their names, histories and memberships.
-        let mut reserved = tx
-            .prepare("SELECT name FROM agents")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|name| name?.parse::<Handle>())
-            .collect::<Result<BTreeSet<_>>>()?;
-        reserved.insert(self.directory.human.clone());
+        let reserved =
+            |name: &Handle| self.directory.attached(name) || self.directory.detached.contains(name);
         let name = match name {
             Some(name) => {
-                ensure!(!reserved.contains(&name), "{name} is already in use");
+                ensure!(!reserved(&name), "{name} is already in use");
                 name
             }
             None => template
                 .name
-                .available(|name| name == &template.name || reserved.contains(name)),
+                .available(|name| name == &template.name || reserved(name)),
         };
         let profile = Agent {
             name: name.clone(),

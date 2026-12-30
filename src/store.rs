@@ -144,6 +144,11 @@ impl Store {
         let mut directory = Directory {
             human: human.parse()?,
             agents: BTreeMap::new(),
+            detached: db
+                .prepare("SELECT name FROM agents WHERE NOT attached")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .map(|name| name?.parse())
+                .collect::<Result<_>>()?,
             delegations: BTreeMap::new(),
             groups: BTreeMap::new(),
         };
@@ -240,6 +245,7 @@ impl Store {
         tx.execute("UPDATE deliveries SET state='cancelled' WHERE recipient=? AND state IN ('pending','running')", [name.to_string()])?;
         tx.commit()?;
         self.directory.agents.remove(name);
+        self.directory.detached.insert(name.clone());
         Ok(())
     }
 
@@ -256,6 +262,7 @@ impl Store {
         self.directory
             .agents
             .insert(name.clone(), serde_json::from_str(&profile)?);
+        self.directory.detached.remove(name);
         Ok(())
     }
 

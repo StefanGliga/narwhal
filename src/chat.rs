@@ -174,6 +174,7 @@ pub enum Presence {
 pub struct Directory {
     pub human: Handle,
     pub agents: BTreeMap<Handle, Agent>,
+    pub detached: BTreeSet<Handle>,
     /// A permanent record of origin, including currently detached workers.
     pub delegations: BTreeMap<Handle, Delegation>,
     pub groups: BTreeMap<Channel, BTreeSet<Handle>>,
