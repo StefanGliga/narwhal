@@ -117,10 +117,18 @@ impl Ui {
         } else {
             None
         };
-        let [heading, body, banner, input] = Layout::vertical([
+        let editing = self.focus == Focus::Chat && self.panel.is_none();
+        let options = if editing {
+            draft.suggestions(session)
+        } else {
+            vec![]
+        };
+        let count = u16::try_from(options.len().min(5))?.min(main.height.saturating_sub(6));
+        let [heading, body, banner, menu, input] = Layout::vertical([
             Length(if main.height >= 13 { 3 } else { 1 }),
             Min(1),
             Length(u16::from(flag.is_some())),
+            Length(count),
             Length(input_height),
         ])
         .areas(main);
@@ -144,7 +152,12 @@ impl Ui {
         } else {
             (" Command ".into(), "Read only   /open #common to return")
         };
-        let editing = self.focus == Focus::Chat && self.panel.is_none();
+        draft.draw_suggestions(frame, menu, &options);
+        let title = if options.is_empty() {
+            title
+        } else {
+            " ↑↓ choose · Tab complete · Esc hide ".to_owned()
+        };
         let border = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(if editing { ACCENT } else { RULE })

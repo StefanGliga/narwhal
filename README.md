@@ -175,6 +175,10 @@ the latest message. The scrollbar covers the loaded history. Reaching the
 top loads an earlier page if available. In most terminals, hold Shift while
 dragging to select text.
 
+Type `/` to see matching commands. Use ↑ / ↓ to select and **Tab** to
+complete the command or a suggested chat or agent. **Enter** runs the
+typed command. **Esc** hides suggestions so Tab can switch focus again.
+
 Start a message with `//` to send a literal leading slash. Names are
 case-insensitive and contain 1–32 ASCII letters, digits, hyphens or
 underscores after the sigil.

@@ -1,4 +1,5 @@
 mod commands;
+mod completion;
 mod controls;
 mod draw;
 mod questions;
@@ -182,6 +183,7 @@ fn editor() -> TextArea<'static> {
 }
 
 struct Draft {
+    menu: Option<controls::Menu>,
     area: TextArea<'static>,
     images: Vec<Image>,
 }
@@ -190,6 +192,7 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             area: editor(),
+            menu: Some(controls::Menu::default()),
             images: Vec::new(),
         }
     }
@@ -418,6 +421,15 @@ impl Ui {
     fn workspace_key(&mut self, session: &mut Session, key: KeyEvent) -> Result<()> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if self.focus == Focus::Chat
+            && self
+                .drafts
+                .entry(self.current.clone())
+                .or_default()
+                .complete(session, key)
+        {
+            return Ok(());
+        }
         match (self.focus, key.code) {
             (_, KeyCode::F(1)) => self.overlay(Panel::Guide),
             (_, KeyCode::F(2)) => self.review(session)?,
@@ -504,7 +516,11 @@ impl Ui {
                 self.info = Some("Press Tab to focus the chat before pasting".into());
                 return;
             }
-            None => &mut self.drafts.entry(self.current.clone()).or_default().area,
+            None => {
+                let draft = self.drafts.entry(self.current.clone()).or_default();
+                draft.menu = Some(controls::Menu::default());
+                &mut draft.area
+            }
         };
         area.insert_str(without_controls(
             &text.replace("\r\n", "\n").replace('\r', "\n"),
