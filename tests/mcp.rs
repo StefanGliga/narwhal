@@ -16,7 +16,7 @@ async fn stdio_tools_attribute_the_caller_and_respect_membership() -> Result<()>
     timeout(Duration::from_secs(10), async {
         let tmp = tempfile::tempdir()?;
         let config: impartial_narwhal::config::Config =
-            toml::from_str(include_str!("../config.example.toml"))?;
+            toml::from_str(include_str!("fixtures/pair.toml"))?;
         let mut store = Store::create(tmp.path(), tmp.path(), &config.human, config.profiles())?;
         let policy = config.policy(None);
         let me = "@astra".parse()?;

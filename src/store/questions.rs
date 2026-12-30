@@ -140,7 +140,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path();
         let config: crate::config::Config =
-            toml::from_str(include_str!("../../config.example.toml"))?;
+            toml::from_str(include_str!("../../tests/fixtures/pair.toml"))?;
         let mut store = Store::create(path, path, &config.human, config.profiles())?;
         let reopen = || Catalog::read(path, path)?.resume_last();
         let agent: Handle = "@astra".parse()?;

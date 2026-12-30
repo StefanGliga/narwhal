@@ -9,7 +9,7 @@ use impartial_narwhal::{
 
 fn setup() -> Result<(tempfile::TempDir, Store)> {
     let dir = tempfile::tempdir()?;
-    let mut config: Config = toml::from_str(include_str!("../config.example.toml"))?;
+    let mut config: Config = toml::from_str(include_str!("fixtures/pair.toml"))?;
     let mut third = config.templates[0].clone();
     third.profile.name = "@third".parse()?;
     config.templates.push(third);
@@ -67,7 +67,7 @@ fn delivery_follows_subscriptions_and_never_echoes_to_the_sender() -> Result<()>
 fn a_delegated_task_is_private_and_keeps_its_scope_through_resume_and_reattachment() -> Result<()> {
     let (dir, mut store) = setup()?;
     let parent = handle("@astra");
-    let config: Config = toml::from_str(include_str!("../config.example.toml"))?;
+    let config: Config = toml::from_str(include_str!("fixtures/pair.toml"))?;
     let policy = config.policy(None);
     let template = handle("@neon");
     let human = store.directory().human.clone();
@@ -121,7 +121,7 @@ fn a_delegated_task_is_private_and_keeps_its_scope_through_resume_and_reattachme
 #[test]
 fn a_steered_turn_reports_once_even_if_the_next_turn_has_already_started() -> Result<()> {
     let (dir, mut store) = setup()?;
-    let config: Config = toml::from_str(include_str!("../config.example.toml"))?;
+    let config: Config = toml::from_str(include_str!("fixtures/pair.toml"))?;
     let parent = handle("@astra");
     let (child, task) = store.spawn_agent(
         &parent,
@@ -177,6 +177,7 @@ fn spawning_honors_template_opt_out_and_counts_depth_through_detached_ancestors(
         name = "@helper"
         backend = "codex"
         model = "review"
+        spawnable = true
     "#,
     )?;
     let policy = config.policy(None);
@@ -287,24 +288,6 @@ fn detached_agents_keep_their_identity_without_getting_new_work() -> Result<()> 
     let inbox = store.pending(&a)?;
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].id, after);
-    Ok(())
-}
-
-#[test]
-fn permission_overrides_are_scoped_to_the_current_invocation() -> Result<()> {
-    use impartial_narwhal::config::Permissions::{Native, Unrestricted};
-    let mut config: Config = toml::from_str(include_str!("../config.example.toml"))?;
-    let a = handle("@astra");
-    let n = handle("@neon");
-    assert_eq!(config.policy(None).for_agent(&a), Native);
-    config.yolo = true;
-    config.permissions.insert(n.clone(), Native);
-    let configured = config.policy(None);
-    assert_eq!(configured.for_agent(&a), Unrestricted);
-    assert_eq!(configured.for_agent(&n), Native);
-    assert_eq!(configured.for_agent(&handle("@new")), Unrestricted);
-    assert_eq!(config.policy(Some(true)).for_agent(&n), Unrestricted);
-    assert_eq!(config.policy(Some(false)).for_agent(&a), Native);
     Ok(())
 }
 

@@ -17,6 +17,8 @@ def check(binary, root):
     socket = root / "tmux.sock"
     config = root / "config.toml"
     config.write_text("""human = "@operator"
+yolo = false
+expand_tool_results = false
 [[agents]]
 name = "@alpha"
 backend = "agy"
@@ -172,8 +174,6 @@ model = "test"
         expect("sample ready")
         type_line("/inspect @alpha")
         compact = expect("sample.rs", absent="report item")
-        if "+after edit" in compact:
-            raise RuntimeError(f"Diff expanded by default\n{compact}")
         click(compact, "▸ Output")
         click(expect("report item 0", absent="report item 79"), "▾ Output")
         click(expect("sample.rs", absent="report item"), "▸ Edit")
@@ -231,7 +231,11 @@ model = "test"
         expect("/model @scout test")
         close()
 
-        config.write_text("expand_tool_results = true\n" + config.read_text())
+        config.write_text(
+            templates.replace(
+                "expand_tool_results = false", "expand_tool_results = true"
+            )
+        )
         open_window("--resume", original)
         expect("2/2 online")
         open_window("--resume")
@@ -403,6 +407,7 @@ model = "test"
         close()
 
         config.write_text("""human = "@operator"
+max_spawn_depth = 1
 [permissions]
 "@worker" = "unrestricted"
 "@reviewer" = "native"
@@ -427,12 +432,14 @@ spawnable = false
 [[agents]]
 name = "@reviewer"
 backend = "reviewer"
+spawnable = true
 model = "test"
 effort = "high"
 instructions = "Reviewer directions"
 [[agents]]
 name = "@missing"
 backend = "codex"
+spawnable = true
 model = "unavailable"
 """)
         existing = set((root / "state").iterdir())

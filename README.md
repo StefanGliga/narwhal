@@ -13,12 +13,11 @@ to delegate a task to another model.
 You need a Unix terminal, a current stable Rust toolchain, and a C build toolchain for
 the bundled SQLite and syntax highlighting dependencies. Linux is the tested platform.
 
-The built-in templates use the [Codex CLI](https://developers.openai.com/codex/cli/)
-and [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/).
+The built-in templates use the [Codex CLI](https://developers.openai.com/codex/cli/),
+[Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/) and [Claude Code](#claude-code-and-opencode).
+Setup also offers [OpenCode](#claude-code-and-opencode) and [custom ACP clients](#other-acp-clients).
 Install and sign in to the clients you want to use.
 The clients bring their own credentials, tools, context management, and usage limits.
-Setup also offers [Claude Code and OpenCode](#claude-code-and-opencode)
-and [custom ACP clients](#other-acp-clients). Install only the clients you use.
 
 ```sh
 cargo install --path . --locked
@@ -51,9 +50,10 @@ to a running session.
 - **OpenCode** uses [opencode acp](https://opencode.ai/docs/cli/acp/).
   Install `opencode` and configure a provider. Use `default` for the client's
   current model or choose a `provider/model` ID. Effort can be entered manually.
-- Both clients are available for manual addition. To offer one to other agents
-  as a worker, add a template in [your config](#configuration) and allow
-  spawning. The example file includes commented templates for both.
+- The built-in `@opus` template can be spawned by other agents even if you
+  leave Claude off the roster. Set `spawnable = false` in that template to
+  reserve it for manual use. OpenCode has a commented example in
+  [config.example.toml](config.example.toml).
 
 ### Other ACP clients
 
@@ -372,4 +372,4 @@ after a disconnect. Detached agents keep their identity and miss new deliveries
 until reattached.
 
 See [the architecture](docs/architecture.md) for protocol details and
-[verification](docs/verification.md) for offline and opt-in live tests.
+[verification](docs/verification.md) for offline checks and local client simulations.

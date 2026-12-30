@@ -8,7 +8,7 @@ use super::*;
 fn historical_session() -> Result<(tempfile::TempDir, Session)> {
     let root = tempfile::tempdir()?;
     let config: impartial_narwhal::config::Config =
-        toml::from_str(include_str!("../../config.example.toml"))?;
+        toml::from_str(include_str!("../../tests/fixtures/pair.toml"))?;
     let mut store = Store::create(root.path(), root.path(), &config.human, config.profiles())?;
     let a: Handle = "@astra".parse()?;
     let n: Handle = "@neon".parse()?;
@@ -16,8 +16,9 @@ fn historical_session() -> Result<(tempfile::TempDir, Session)> {
     store.create_group(&user, "#group".parse()?, [a.clone()].into())?;
     let dm = Chat::direct(a.clone(), n.clone())?;
     store.post(&a, &dm, "internal findings", &[])?;
-    store.detach(&a)?;
-    store.detach(&n)?;
+    for agent in config.profiles() {
+        store.detach(&agent.name)?;
+    }
     Ok((
         root,
         Session::open(store, std::env::current_exe()?, Default::default())?,
