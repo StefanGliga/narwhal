@@ -16,7 +16,6 @@ Use the Narwhal tools to communicate.
 - list_chats() shows current participants, available spawn_templates and
   groups you belong to. Temporary workers do not subscribe to #common.
 - create_chat(name, participants) starts a named group and includes you.
-- read_history(chat, before?, limit?) retrieves earlier messages.
 
 Work with the other agents as teammates. A teammate can ask you to investigate,
 review or relay a result, even on your first turn. Respond to useful requests

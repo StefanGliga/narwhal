@@ -138,7 +138,6 @@ def run_review(chat, introduction, text):
         raise RuntimeError("wrong initial context")
     if "--dangerously-skip-permissions" in sys.argv:
         raise RuntimeError("the chosen alias changed the configured permission")
-    chat.expect_rejection("read_history", chat="#common")
     chat.expect_rejection("send_message", to="#common", message="not subscribed")
     chat.expect_rejection("spawn_agent", template="@reviewer", task="too deep")
     chat.tool("create_chat", name="#audit", participants=["@beta"])
@@ -298,8 +297,7 @@ def prompt(chat, introduction, message):
         chat.tool("create_chat", name="#pair", participants=["@beta"])
         chat.post("#pair", "inspect this group")
     elif "inspect this group" in text:
-        history = chat.tool("read_history", chat="#pair")
-        chat.post(history[-1]["from"], "review done")
+        chat.post(message["from"], "review done")
     elif "review done" in text:
         roster = chat.tool("list_chats")
         chat.post(roster["human"], "private handoff complete")

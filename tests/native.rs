@@ -277,7 +277,7 @@ async fn native_dm_relay() -> Result<()> {
         let instruction = concat!(
             "Second transport check, for both agents. Each of you should now send one DM to @user ",
             "containing only the code word relayed in the preceding test, then end silently. ",
-            "Do not inspect files or call read_history. Use your own session memory."
+            "Do not inspect files. Use your own session memory."
         );
         session.post(&Chat::common(), instruction, &[])?;
         settle(&mut session).await?;
@@ -466,8 +466,8 @@ async fn native_agent_created_group() -> Result<()> {
             "Group transport check. Use Narwhal list_chats to locate @astra. ",
             "Use create_chat to make #pair with just you and @astra. ",
             "Post only this message to #pair via send_message and finish silently. ",
-            "“@astra please read the history of #pair with read_history and DM @user ",
-            "the sender handle of the first message as the entire reply. No other actions.” ",
+            "“@astra please DM @user ",
+            "the sender handle of this message as the entire reply. No other actions.” ",
             "Do not inspect or edit the checkout."
         );
         session.post(&dm, instruction, &[])?;

@@ -72,7 +72,6 @@ would cause an unnecessary wake-up. There are no other turn limits or filters.
 | `dismiss_agent(agent)` | Detach your idle or offline worker. Its history remains available. |
 | `create_chat(name, participants)` | Create a unique `#name` with the sender and at least one other attached participant. |
 | `list_chats()` | Return identity, participants and status, accessible chats, depth, maximum depth and available templates. |
-| `read_history(chat, before?, limit?)` | Return the latest page before an exclusive message ID, oldest first. Default 20, maximum 100. Includes image names. |
 
 The CLI launches the same executable in hidden `mcp-bridge` mode. The relay
 copies stdio to a socket inside a private temporary directory. The parent uses

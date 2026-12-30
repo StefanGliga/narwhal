@@ -28,7 +28,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    chat::{Channel, Chat, Handle, MessageId, Presence},
+    chat::{Channel, Chat, Handle, Presence},
     config::Policy,
     question::{Batch, Delivery, PendingQuestion, Question, QuestionId},
     runtime::Event,
@@ -110,25 +110,12 @@ struct CreateChat {
     participants: BTreeSet<Handle>,
 }
 
-#[derive(Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ReadHistory {
-    /// A #channel or the @handle of your DM partner.
-    chat: String,
-    /// Only messages older than this message ID.
-    #[schemars(with = "Option<i64>")]
-    before: Option<MessageId>,
-    /// Number of messages, from 1 to 100. Defaults to 20.
-    limit: Option<u32>,
-}
-
 enum Action {
     Send(SendMessage),
     Spawn(SpawnAgent),
     Dismiss(DismissAgent),
     Create(CreateChat),
     List,
-    History(ReadHistory),
 }
 
 pub struct Call {
@@ -258,16 +245,6 @@ impl Action {
                     None,
                 ))
             }
-            Action::History(request) => {
-                let limit = request.limit.unwrap_or(20);
-                ensure!(
-                    (1..=100).contains(&limit),
-                    "limit must be between 1 and 100"
-                );
-                let chat = directory.address(from, &request.chat)?;
-                let messages = store.history(&chat, request.before, limit)?;
-                Ok((serde_json::to_value(messages)?, None))
-            }
         }
     }
 }
@@ -381,15 +358,6 @@ impl Tools {
     #[tool(meta = always_load(), annotations(read_only_hint = true, open_world_hint = false))]
     async fn list_chats(&self) -> Result<String, String> {
         self.request(Action::List).await
-    }
-
-    /// Read earlier messages from an accessible conversation in oldest-first order.
-    #[tool(meta = always_load(), annotations(read_only_hint = true, open_world_hint = false))]
-    async fn read_history(
-        &self,
-        Parameters(request): Parameters<ReadHistory>,
-    ) -> Result<String, String> {
-        self.request(Action::History(request)).await
     }
 }
 

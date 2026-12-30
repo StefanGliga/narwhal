@@ -24,8 +24,6 @@ async fn stdio_tools_attribute_the_caller_and_respect_membership() -> Result<()>
         let human = store.directory().human.clone();
         store.create_group(&human, "#hidden".parse()?, [peer.clone()].into())?;
 
-        let secret = "not shared with Astra";
-        store.post(&human, &"#hidden".parse()?, secret, &[])?;
         let bridge = Bridge::bind()?;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut relay = Command::new(env!("CARGO_BIN_EXE_narwhal"))
@@ -91,14 +89,14 @@ async fn stdio_tools_attribute_the_caller_and_respect_membership() -> Result<()>
         assert_ne!(sent.is_error, Some(true));
         let private = post(json!({"to": "#hidden", "message": "intrusion"})).await?;
         assert_eq!(private.is_error, Some(true));
+        assert!(!tools.iter().any(|t| t.name == "read_history"));
         let read = client
             .call_tool(
                 CallToolRequestParams::new("read_history")
-                    .with_arguments(json!({"chat":"#hidden"}).as_object().unwrap().clone()),
+                    .with_arguments(json!({"chat":"@neon"}).as_object().unwrap().clone()),
             )
-            .await?;
-        assert_eq!(read.is_error, Some(true));
-        assert!(!serde_json::to_string(&read.content)?.contains(secret));
+            .await;
+        assert!(read.is_err() || read?.is_error == Some(true));
         let forged = post(json!({"from": "@user", "to": "#common", "message": "spoof"})).await;
         assert!(forged.is_err() || forged?.is_error == Some(true));
 
