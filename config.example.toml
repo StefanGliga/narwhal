@@ -36,14 +36,13 @@ model = "gemini-4-neon"
 effort = "high"
 # instructions = "Focus on testing the proposed solution."
 
+[[agents]]
+name = "@opus"
+backend = "claude"
+model = "opus"
+
 # Uncomment to make these available as templates. They can also be added
 # from setup without a template. Omit spawnable to allow delegation.
-# [[agents]]
-# name = "@opus"
-# backend = "claude"
-# model = "opus"
-# spawnable = false
-
 # [[agents]]
 # name = "@coder"
 # backend = "opencode"
