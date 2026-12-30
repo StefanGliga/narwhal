@@ -268,7 +268,7 @@ impl Directory {
                 "\nYou are a temporary worker spawned by {} for task #{}. You have no access to #common. \
                 You can use DMs and groups you belong to. When you stop responding, Narwhal automatically \
                 forwards your final assistant text to {} as a DM, including on later turns. Use that final \
-                answer to report your results. Avoid also sending the same report through send_message. \
+                answer to report your results. \
                 Keep private information from other conversations out of that answer.\n",
                 task.parent, task.task.0, task.parent,
             ));
