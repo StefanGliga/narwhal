@@ -1,4 +1,4 @@
-//! Read-only model discovery for a new session. Neither command starts a
+//! Read-only model discovery for a new session. Discovery never starts a
 //! coding thread or requires Narwhal's MCP server to be running.
 
 use std::{path::Path, process::Stdio, time::Duration};
@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use tokio::{process::Command, time::timeout};
 
-use crate::config::Backend;
+use crate::config::{Backend, Policy};
 
 #[derive(Debug)]
 pub struct Model {
@@ -15,11 +15,67 @@ pub struct Model {
     pub efforts: Vec<String>,
 }
 
-pub async fn available_models(backend: Backend, workspace: &Path) -> Result<Vec<Model>> {
-    let (client, args): (_, &[_]) = match backend {
-        Backend::Codex => ("codex", &["debug", "models"]),
-        Backend::Agy => ("agy", &["models"]),
+pub async fn available_models(
+    backend: &Backend,
+    policy: &Policy,
+    workspace: &Path,
+) -> Result<Vec<Model>> {
+    let mut models = match backend {
+        Backend::Codex => codex_models(&query("codex", &["debug", "models"], workspace).await?)?,
+        Backend::Agy => agy_models(std::str::from_utf8(
+            &query("agy", &["models"], workspace).await?,
+        )?),
+        Backend::OpenCode => {
+            std::str::from_utf8(&query("opencode", &["--standalone", "models"], workspace).await?)?
+                .lines()
+                .map(str::trim)
+                .filter(|id| id.contains('/') && !id.contains(char::is_whitespace))
+                .map(|id| Model {
+                    id: id.into(),
+                    efforts: vec![],
+                })
+                .collect()
+        }
+        Backend::Claude => ["default", "opus", "sonnet", "haiku"]
+            .into_iter()
+            .map(|id| Model {
+                id: id.into(),
+                efforts: ["low", "medium", "high", "xhigh", "max"]
+                    .map(String::from)
+                    .to_vec(),
+            })
+            .collect(),
+        Backend::Custom(_) => policy
+            .custom(backend)
+            .context("unconfigured client")?
+            .models
+            .iter()
+            .map(|id| Model {
+                id: id.clone(),
+                efforts: vec![],
+            })
+            .collect(),
     };
+    if matches!(backend, Backend::OpenCode | Backend::Custom(_))
+        && !models.iter().any(|m| m.id == "default")
+    {
+        models.insert(
+            0,
+            Model {
+                id: "default".into(),
+                efforts: vec![],
+            },
+        );
+    }
+    ensure!(
+        !models.is_empty(),
+        "{} returned no model choices",
+        backend.label()
+    );
+    Ok(models)
+}
+
+async fn query(client: &str, args: &[&str], workspace: &Path) -> Result<Vec<u8>> {
     let mut command = Command::new(client);
     command
         .args(args)
@@ -35,12 +91,7 @@ pub async fn available_models(backend: Backend, workspace: &Path) -> Result<Vec<
         "{client} model lookup failed ({})",
         output.status
     );
-    let models = match backend {
-        Backend::Codex => codex_models(&output.stdout)?,
-        Backend::Agy => agy_models(std::str::from_utf8(&output.stdout)?),
-    };
-    ensure!(!models.is_empty(), "{client} returned no model choices");
-    Ok(models)
+    Ok(output.stdout)
 }
 
 fn codex_models(output: &[u8]) -> Result<Vec<Model>> {

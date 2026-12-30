@@ -12,7 +12,7 @@ use tokio_stream::{StreamExt, StreamMap, StreamNotifyClose, wrappers::UnboundedR
 
 use crate::{
     chat::{Channel, Chat, Handle, MessageId, Outcome, Presence},
-    config::{Agent, Permissions, Policy},
+    config::{Agent, Backend, Permissions, Policy},
     mcp::Change,
     question::{Delivery as QuestionDelivery, PendingQuestion, QuestionId, Reply, ToolReply},
     runtime::{Delivery, Event, Input, Launch, Request, RequestId, Runtime, Usage},
@@ -44,7 +44,11 @@ pub struct LiveAgent {
 #[derive(Debug)]
 pub enum Status {
     Connecting,
-    Online { native_id: String, work: Work },
+    Online {
+        native_id: String,
+        work: Work,
+        steering: bool,
+    },
     Offline(String),
 }
 
@@ -202,7 +206,9 @@ impl Session {
         for question in self.store.pending_questions(name)? {
             self.questions.insert(question.id, question);
         }
+        let custom = self.policy.custom(&agent.backend);
         let (runtime, stream) = Runtime::start(Launch {
+            custom: custom.cloned(),
             permissions,
             agent,
             native,
@@ -278,6 +284,11 @@ impl Session {
 
     pub fn add(&mut self, agent: Agent) -> Result<()> {
         let name = agent.name.clone();
+        ensure!(
+            self.policy.backends().any(|b| b == &agent.backend),
+            "unknown harness {}",
+            agent.backend.id()
+        );
         self.store.add_agent(agent)?;
         self.start(&name)
     }
@@ -316,12 +327,16 @@ impl Session {
         let agent = self.agents.get_mut(name).context("agent not attached")?;
         let Status::Online {
             native_id,
+            steering,
             work: Work::Accepting(active),
         } = &mut agent.status
         else {
             return Ok(());
         };
         for message in self.store.pending(name)? {
+            if !*steering && !active.is_empty() {
+                break;
+            }
             let id = message.id;
             // Workers can join between launch and the first incoming message.
             let introduction = agent.needs_introduction.then(|| {
@@ -474,9 +489,14 @@ impl Session {
                 Some(Change::Created(channel)) => return Ok(Update::Created(channel)),
                 None => {}
             },
-            Event::Online { native_id, models } => {
+            Event::Online {
+                native_id,
+                models,
+                steering,
+            } => {
                 let agent = self.agents.get_mut(&name).context("missing agent")?;
                 agent.status = Status::Online {
+                    steering,
                     native_id,
                     work: Work::Accepting(BTreeSet::new()),
                 };
@@ -508,7 +528,17 @@ impl Session {
             }
             Event::Request(request) => {
                 self.store.record(&name, &request.title, &request.details)?;
-                self.requests.push_back((name.clone(), request));
+                if self.agents[&name].permissions == Permissions::Unrestricted
+                    && matches!(
+                        self.store.directory().agents[&name].backend,
+                        Backend::OpenCode | Backend::Custom(_)
+                    )
+                    && request.is_permission()
+                {
+                    request.allow()?;
+                } else {
+                    self.requests.push_back((name.clone(), request));
+                }
             }
             Event::Resolved(id) => self
                 .requests

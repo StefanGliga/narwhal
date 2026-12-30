@@ -403,6 +403,14 @@ model = "test"
 [permissions]
 "@worker" = "unrestricted"
 "@reviewer" = "native"
+[acp.boundary]
+command = "agy"
+args = ["acp", "--steering"]
+[acp.reviewer]
+command = "agy"
+args = ["acp"]
+steering = true
+models = ["test"]
 [[agents]]
 name = "@alpha"
 backend = "agy"
@@ -415,7 +423,7 @@ model = "test"
 spawnable = false
 [[agents]]
 name = "@reviewer"
-backend = "agy"
+backend = "reviewer"
 model = "test"
 effort = "high"
 instructions = "Reviewer directions"
@@ -491,6 +499,19 @@ model = "unavailable"
         expect("3/3 online")
         type_line("/open @temp")
         expect("keep this private")
+        tmux("send-keys", "C-n")
+        tmux("send-keys", "-l", "/add @late bou")
+        tmux("send-keys", "Tab")
+        expect("/add @late boundary")
+        type_line("default")
+        expect("4/4 online")
+        type_line("/open @late")
+        type_line("check steering")
+        expect("ready for steering")
+        type_line("join this turn")
+        expect("steering accepted")
+        type_line("just missed the turn")
+        expect("started follow-up turn")
         close()
 
         (created,) = set((root / "state").iterdir()) - existing

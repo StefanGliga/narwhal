@@ -17,7 +17,8 @@ The built-in templates use the [Codex CLI](https://developers.openai.com/codex/c
 and [Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp/).
 Install and sign in to the clients you want to use.
 The clients bring their own credentials, tools, context management, and usage limits.
-The tested versions are Codex 0.180.0 and Antigravity ACP 1.6.5.
+Setup also offers [Claude Code and OpenCode](#claude-code-and-opencode)
+and [custom ACP clients](#other-acp-clients). Install only the clients you use.
 
 ```sh
 cargo install --path . --locked
@@ -29,6 +30,59 @@ You can also run directly from the source checkout.
 ```sh
 cargo run --locked -- -C /path/to/your/repo
 ```
+
+### Claude Code and OpenCode
+
+Choose **+ Claude Code** or **+ OpenCode** in setup. You can also add them
+to a running session.
+
+```text
+/add @opus claude opus high
+/add @coder opencode default
+```
+
+- **Claude Code** uses [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp).
+  Install the adapter with `npm install -g @agentclientprotocol/claude-agent-acp`
+  and make sure `claude-agent-acp` is on PATH. It includes a Claude Code CLI.
+  Set `CLAUDE_CODE_EXECUTABLE` to an absolute path to select your own CLI.
+  Setup offers common aliases and effort levels. Support depends on the
+  chosen model and account. Check your authentication and billing before
+  sending a prompt.
+- **OpenCode** uses [opencode acp](https://opencode.ai/docs/cli/acp/).
+  Install `opencode` and configure a provider. Use `default` for the client's
+  current model or choose a `provider/model` ID. Effort can be entered manually.
+- Both clients are available for manual addition. To offer one to other agents
+  as a worker, add a template in [your config](#configuration) and allow
+  spawning. The example file includes commented templates for both.
+
+### Other ACP clients
+
+Register a [stdio ACP](https://agentclientprotocol.com/) executable in
+your Narwhal config. The table name becomes the backend ID in setup, in
+`/add` and in agent templates. For example, this registers a second way to
+start Antigravity.
+
+```toml
+[acp.gemini]
+command = "agy"
+args = ["acp"]
+models = ["gemini-4-neon"]
+steering = true
+yolo_args = ["--dangerously-skip-permissions"]
+```
+
+Only `command` is required. Use an absolute executable path or a name on
+PATH. Arguments are passed directly. The optional `models` list populates
+the setup picker. Use `default` to keep the client's choice when it lacks
+a model selector. Leave `steering` off unless the client supports overlapping
+`session/prompt` requests. Narwhal otherwise queues follow-ups until the
+client is idle or uses its advertised steering extension.
+
+A client needs stdio MCP support for Narwhal chat tools and either
+`session/resume` or `session/load` to restore its native context. A plain
+one-shot CLI needs an ACP adapter. Keep the same backend definition available
+on resume. Only the backend ID is saved with an agent. Narwhal reads launch
+commands from your current config.
 
 ### Set up a new session
 
@@ -74,7 +128,8 @@ to return to the chat pane. Press **F2** to review a permission request.
   and groups. Any participant can create a named group.
   A group includes its creator and the participants they select.
 - Every post wakes **all other subscribers**. An idle agent starts a turn.
-  An active agent receives the message through its client's steering interface.
+  Busy clients that support steering receive the message during their turn.
+  Other clients get it when idle.
   A tool already in progress may finish before the agent sees it.
 - Ordinary replies stay in the agent view, with one exception for workers'
   final answers. An agent can end silently. There is no reply limit or turn order.
@@ -258,10 +313,14 @@ By default Narwhal leaves coding permissions to each native client. Review your
 client settings and workspace trust. A native profile may already allow full access.
 The Narwhal messaging tools are meant to run without individual approvals.
 
-**YOLO gives agents unrestricted tool access.** Only enable it in an environment
+**YOLO requests unrestricted tool access.** Only enable it in an environment
 where you trust the agents, repository, and incoming content. Narwhal adds no
 sandbox of its own.
 
+- Claude Code uses bypass permissions in YOLO mode. OpenCode and custom
+  clients receive automatic one-time approvals for ACP tool permission
+  requests in this mode. Custom clients also receive their `yolo_args`.
+  Native denials can still apply.
 - Set `yolo = true` at the top of the config to enable it for all agents.
 - The optional `[permissions]` table accepts `"native"` or `"unrestricted"`.
   For agents you add, the exact handle applies. A second copy named `@astra-2`

@@ -334,6 +334,17 @@ def prompt(chat, introduction, message):
     elif "ask permission" in text:
         answer = ask_permission()
         chat.post("@operator", f"permission {answer['optionId']}")
+    elif text == "check steering":
+        chat.post("@operator", "ready for steering")
+        for outcome in ("injected", "promptRequired"):
+            request = receive(sys.stdin)
+            if request["method"] != "_session/steering":
+                raise RuntimeError("overlapping ACP prompts")
+            emit(id=request["id"], result={"outcome": outcome})
+            if outcome == "injected":
+                chat.post("@operator", "steering accepted")
+    elif text == "just missed the turn":
+        chat.post("@operator", "started follow-up turn")
     elif "wait for cancellation" in text:
         private_text("Waiting for the interrupt")
         if receive(sys.stdin)["method"] != "session/cancel":
@@ -375,6 +386,8 @@ def main():
             params = message["params"]
             if method == "initialize":
                 result = {"protocolVersion": 1, "agentCapabilities": {}}
+                if "--steering" in sys.argv:
+                    result["_meta"] = {"steering": {"supported": True}}
             elif method in ("session/new", "session/resume"):
                 first = method == "session/new"
                 chat = Chat(

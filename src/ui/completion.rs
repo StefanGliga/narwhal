@@ -48,6 +48,11 @@ impl Draft {
                     suggest(verb, usage, help, verb != usage);
                 }
             }
+            ["/add", _] => {
+                for backend in session.policy().backends() {
+                    suggest(backend.id(), backend.id(), "Harness", true);
+                }
+            }
             ["/open"] => {
                 for name in std::iter::once("#common".to_owned())
                     .chain(directory.groups.keys().map(ToString::to_string))

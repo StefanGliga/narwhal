@@ -26,9 +26,10 @@ templates. The working list starts empty and lives in memory until Start.
 Only the selected profiles go to SQLite. Each unique handle gets its own
 runtime, even when several profiles use the same model.
 
-The [model browser](../src/runtime/models.rs) queries `codex debug models`
-or `agy models` on demand. These commands can contact the provider without
-creating a coding thread. The editor accepts manual input when the list is
+The [model browser](../src/runtime/models.rs) queries `codex debug models`,
+`agy models` or `opencode --standalone models` on demand. These commands can
+contact the provider without creating a coding thread. Claude Code offers
+local aliases and custom ACP entries use the models in your config. The editor accepts manual input when the list is
 unavailable. The native client still checks the selection at launch.
 
 The [catalog](../src/store/catalog.rs) reads summaries for the canonical
@@ -183,7 +184,7 @@ reattachment. Unsubmitted text lives only in the UI.
 
 ## Native adapters
 
-The two clients share newline-delimited JSON-RPC framing and request review in
+All clients share newline-delimited JSON-RPC framing and request review in
 [runtime/rpc.rs](../src/runtime/rpc.rs) and [runtime/request.rs](../src/runtime/request.rs).
 Their turn lifecycles differ.
 
@@ -195,14 +196,26 @@ Their turn lifecycles differ.
   Other errors leave work uncertain. The adapter associates completed answer
   items with their turn ID, independently of streamed activity. Commentary,
   partial answers and native questions stay private.
-- [Antigravity](../src/runtime/agy.rs) starts `agy acp` and passes the MCP
-  server when creating or resuming the session. Each
-  [ACP prompt](https://antigravity.google/docs/ide/extensions/acp/) has its own
-  request ID. Further prompts steer an active turn. An early `end_turn` can
-  acknowledge one prompt while others remain outstanding. The adapter waits
-  for the last response and uses only the trailing assistant message. It
-  groups chunks by message ID and clears the candidate on tools, plans,
-  reasoning or new input. A failed turn leaves the combined work uncertain.
+- [ACP](../src/runtime/acp.rs) passes a private stdio MCP server to each
+  native session. It prefers `session/resume` when advertised. A client with
+  only `session/load` can replay its history during startup. The adapter
+  ignores replayed activity before the first live prompt. It selects model
+  and effort through config options, with support for the older ACP model API.
+- Antigravity and Claude Code clients advertising prompt queueing can receive
+  overlapping `session/prompt` requests. Each request has its own ID. An
+  early `end_turn` can acknowledge one while others remain outstanding. The
+  adapter waits for the last response and reports only the trailing assistant
+  message, grouping chunks by message ID. Tools, plans, reasoning and new
+  input clear a pending answer.
+- OpenCode advertises `_session/steering`. An injected message joins the
+  current turn. A `promptRequired` response leaves it waiting for the
+  previous acknowledgement before the next prompt. OpenCode servers in one
+  Narwhal process initialize one at a time to avoid simultaneous database
+  migrations on first use. Generation remains concurrent.
+- Other ACP clients default to serial delivery unless they advertise steering
+  or their config enables overlapping prompts. The [configuration](../src/config.rs)
+  supplies the executable and arguments. Every client uses the same
+  [process lifecycle](../src/runtime/mod.rs), routing and persistence.
 
 The native clients manage authentication, tools, context compaction and
 private history. Narwhal stores their session identifiers. It cannot reconstruct
@@ -216,7 +229,11 @@ The global and per-handle settings are resolved from the current launch.
 Workers use the original template handle for this lookup, including after
 reattachment and resume. An agent-chosen name cannot change permissions.
 A requested unrestricted run uses `--dangerously-skip-permissions` in
-Antigravity and turn-level `dangerFullAccess` with `never` approvals in Codex.
+Antigravity, `bypassPermissions` in Claude Code and turn-level `dangerFullAccess`
+with `never` approvals in Codex. The Claude adapter gets an allow rule for
+Narwhal's own MCP tools. OpenCode and custom ACP clients get one-time
+approvals for tool requests when running unrestricted. Custom launch flags
+come from `yolo_args` in the active config.
 
 Two observed Codex behaviors affect the implementation. Setting a sandbox on
 thread creation can record project trust in the user's config. A resumed thread

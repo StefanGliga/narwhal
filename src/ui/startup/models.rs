@@ -29,12 +29,13 @@ impl Terminal {
     pub(super) async fn choose_model(
         &mut self,
         cwd: &Path,
-        backend: Backend,
+        backend: &Backend,
+        policy: &impartial_narwhal::config::Policy,
         current: &str,
         effort: &str,
     ) -> Result<ModelSelection> {
-        let title = format!("{} models", client(backend));
-        let query = available_models(backend, cwd);
+        let title = format!("{} models", backend.label());
+        let query = available_models(backend, policy, cwd);
         tokio::pin!(query);
         let models = loop {
             self.screen.draw(|frame| {

@@ -14,7 +14,7 @@ use super::*;
 #[derive(Clone, Copy)]
 enum Choice<'a> {
     Template(&'a Template),
-    Custom(Backend),
+    Custom(&'a Backend),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,7 +111,7 @@ impl<'a> Roster<'a> {
             .templates
             .iter()
             .map(Choice::Template)
-            .chain([Backend::Codex, Backend::Agy].map(Choice::Custom))
+            .chain(policy.backends().map(Choice::Custom))
             .collect();
         Self {
             policy,
@@ -245,7 +245,7 @@ impl<'a> Roster<'a> {
                 }
                 Choice::Custom(backend) => Line::from(vec![
                     "+ ".fg(ACCENT),
-                    client(backend).bold(),
+                    backend.label().bold(),
                     "   Choose model…".fg(QUIET),
                 ]),
             },
@@ -346,9 +346,9 @@ fn profile(agent: &Agent, width: u16, permissions: Option<Permissions>) -> Line<
         Some(Permissions::Native) | None => {}
     }
     let name = agent.name.to_string();
-    let backend = match agent.backend {
+    let backend = match &agent.backend {
         Backend::Agy if width < 64 => "agy",
-        other => client(other),
+        other => other.label(),
     };
     if width >= 74 {
         spans.extend([

@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use impartial_narwhal::{
     chat::Handle,
     config::{Agent, Permissions},
@@ -10,7 +10,7 @@ use super::{models::ModelSelection, roster::Roster, *};
 
 #[derive(Clone, Copy)]
 pub(super) enum Edit<'a> {
-    New(Backend),
+    New(&'a Backend),
     Existing(&'a Agent),
 }
 
@@ -33,7 +33,7 @@ const FIELDS: [Field; 4] = [Field::Name, Field::Harness, Field::Model, Field::Ef
 #[derive(Clone, Copy)]
 enum Action {
     Focus(Field),
-    ChangeHarness,
+    ChangeHarness { backwards: bool },
     Browse,
     Save,
     Cancel,
@@ -73,7 +73,7 @@ impl Terminal {
                     let current = form.model.lines()[0].trim();
                     let effort = form.effort.lines()[0].trim();
                     match self
-                        .choose_model(cwd, form.backend, current, effort)
+                        .choose_model(cwd, &form.backend, roster.policy, current, effort)
                         .await?
                     {
                         ModelSelection::Quit => return Ok(EditResult::Quit),
@@ -88,12 +88,17 @@ impl Terminal {
                         }
                     }
                 }
-                Some(Action::ChangeHarness) => {
+                Some(Action::ChangeHarness { backwards }) => {
                     form.focus = Field::Harness;
-                    form.backend = match form.backend {
-                        Backend::Codex => Backend::Agy,
-                        Backend::Agy => Backend::Codex,
-                    };
+                    let mut clients = roster.policy.backends().collect::<Vec<_>>();
+                    if backwards {
+                        clients.reverse();
+                    }
+                    let index = clients
+                        .iter()
+                        .position(|b| **b == form.backend)
+                        .context("unknown harness")?;
+                    form.backend = clients[(index + 1) % clients.len()].clone();
                     form.model = field("");
                     form.effort = field("");
                 }
@@ -122,16 +127,17 @@ impl Form {
     fn new(roster: &Roster<'_>, edit: Edit<'_>) -> Result<Self> {
         let (suggested, backend, model, effort) = match edit {
             Edit::New(backend) => {
-                let base: Handle = match backend {
-                    Backend::Codex => "@codex",
-                    Backend::Agy => "@agy",
-                }
-                .parse()?;
-                (base.available(|name| roster.taken(name)), backend, "", "")
+                let base: Handle = format!("@{}", backend.id()).parse()?;
+                (
+                    base.available(|name| roster.taken(name)),
+                    backend.clone(),
+                    "",
+                    "",
+                )
             }
             Edit::Existing(a) => (
                 a.name.clone(),
-                a.backend,
+                a.backend.clone(),
                 a.model.as_str(),
                 a.effort.as_deref().unwrap_or_default(),
             ),
@@ -170,7 +176,7 @@ impl Form {
         let effort = self.effort.lines()[0].trim();
         let agent = Agent {
             name,
-            backend: self.backend,
+            backend: self.backend.clone(),
             model: self.model.lines()[0].trim().to_owned(),
             effort: (!effort.is_empty()).then(|| effort.to_owned()),
             instructions: original.map(|a| a.instructions.clone()).unwrap_or_default(),
@@ -207,7 +213,9 @@ impl Form {
                 KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
                     if self.focus == Field::Harness =>
                 {
-                    return Some(Action::ChangeHarness);
+                    return Some(Action::ChangeHarness {
+                        backwards: key.code == KeyCode::Left,
+                    });
                 }
                 _ => {}
             }
@@ -271,7 +279,8 @@ impl Form {
                 label,
             );
             if field == Field::Harness {
-                self.buttons.push((value, Action::ChangeHarness));
+                self.buttons
+                    .push((value, Action::ChangeHarness { backwards: false }));
             }
             self.buttons.push((row, Action::Focus(field)));
             let input = match field {
@@ -280,7 +289,7 @@ impl Form {
                 Field::Effort => &mut self.effort,
                 Field::Harness => {
                     frame.render_widget(
-                        Line::from(format!("← {} →", client(self.backend))).fg(ACCENT),
+                        Line::from(format!("← {} →", self.backend.label())).fg(ACCENT),
                         value,
                     );
                     continue;

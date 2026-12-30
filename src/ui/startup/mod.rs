@@ -21,13 +21,6 @@ use ratatui::{
 use super::controls::{Menu, click, toolbar};
 use super::{ACCENT, QUIET, RULE, SELECTED, Terminal, WARN, plain, timestamp};
 
-fn client(backend: Backend) -> &'static str {
-    match backend {
-        Backend::Codex => "Codex",
-        Backend::Agy => "Antigravity",
-    }
-}
-
 fn page(frame: &mut Frame, title: &str, cwd: &Path, max_height: u16) -> Option<Rect> {
     let area = frame.area();
     if area.width < 32 || area.height < 9 {

@@ -1,7 +1,7 @@
 //! The native agents own model context and coding tools. Each runtime has an
 //! independent event stream, including its private MCP connection and approvals.
 
-mod agy;
+mod acp;
 mod codex;
 mod models;
 mod request;
@@ -18,6 +18,7 @@ use nix::{
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
+    process::Command,
     sync::{mpsc, oneshot},
     task::JoinHandle,
     time::timeout,
@@ -26,7 +27,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
     chat::{MessageId, Outcome},
-    config::{Agent, Backend, Permissions},
+    config::{AcpClient, Agent, Backend, Permissions},
     mcp::{Bridge, Call, QuestionCall},
     question::QuestionId,
     store::{Image, NativeSession},
@@ -51,16 +52,22 @@ pub struct Delivery {
     pub images: Vec<Image>,
 }
 
+#[derive(Clone, Copy)]
+enum Protocol {
+    Codex,
+    Acp,
+}
+
 impl Delivery {
-    fn content(&self, backend: Backend) -> Vec<Value> {
+    fn content(&self, protocol: Protocol) -> Vec<Value> {
         let mut items = vec![json!({"type": "text", "text": self.text})];
         for image in &self.images {
             let data = STANDARD.encode(&image.data);
-            items.push(match backend {
-                Backend::Codex => {
+            items.push(match protocol {
+                Protocol::Codex => {
                     json!({"type": "image", "url": format!("data:{};base64,{data}", image.mime)})
                 }
-                Backend::Agy => json!({"type": "image", "mimeType": image.mime, "data": data}),
+                Protocol::Acp => json!({"type": "image", "mimeType": image.mime, "data": data}),
             });
         }
         items
@@ -79,6 +86,7 @@ pub enum Event {
     Ask(QuestionCall),
     QuestionClosed(QuestionId),
     Online {
+        steering: bool,
         native_id: String,
         models: Vec<String>,
     },
@@ -131,6 +139,7 @@ impl Runtime {
 }
 
 pub struct Launch {
+    pub custom: Option<AcpClient>,
     pub agent: Agent,
     pub permissions: Permissions,
     pub native: NativeSession,
@@ -142,16 +151,52 @@ async fn run(
     launch: Launch,
     tx: mpsc::UnboundedSender<Event>,
     rx: mpsc::UnboundedReceiver<Input>,
-    stop: oneshot::Receiver<()>,
+    mut stop: oneshot::Receiver<()>,
 ) -> Result<()> {
     let bridge = Bridge::bind()?;
     let agent = &launch.agent;
     let workspace = &launch.workspace;
-    let native = launch.native;
-    let command_path = launch.executable;
-    let mut cmd = match agent.backend {
-        Backend::Codex => codex::command(&command_path, &bridge.path)?,
-        Backend::Agy => agy::command(launch.permissions),
+    let command_path = &launch.executable;
+    let unrestricted = launch.permissions == Permissions::Unrestricted;
+    let (protocol, mut cmd) = match &agent.backend {
+        Backend::Codex => (Protocol::Codex, codex::command(command_path, &bridge.path)?),
+        Backend::Agy => {
+            let mut cmd = Command::new("agy");
+            cmd.arg("acp");
+            if unrestricted {
+                cmd.arg("--dangerously-skip-permissions");
+            }
+            (Protocol::Acp, cmd)
+        }
+        Backend::OpenCode => {
+            let mut cmd = Command::new("opencode");
+            cmd.arg("acp");
+            (Protocol::Acp, cmd)
+        }
+        Backend::Claude => (Protocol::Acp, Command::new("claude-agent-acp")),
+        Backend::Custom(name) => {
+            let client = launch
+                .custom
+                .as_ref()
+                .with_context(|| format!("missing [acp.{name}] in the current configuration"))?;
+            let mut cmd = Command::new(&client.command);
+            cmd.args(&client.args);
+            if unrestricted {
+                cmd.args(&client.yolo_args);
+            }
+            (Protocol::Acp, cmd)
+        }
+    };
+    // Two fresh OpenCode servers can race to migrate their shared database.
+    // Only serialize startup, never generation or other clients.
+    static OPENCODE_START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let startup = if agent.backend == Backend::OpenCode {
+        tokio::select! {
+            guard=OPENCODE_START.lock()=>Some(guard),
+            _=&mut stop=>return Ok(()),
+        }
+    } else {
+        None
     };
     let mut child = cmd
         .current_dir(workspace)
@@ -161,7 +206,7 @@ async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("starting {:?}", agent.backend))?;
+        .with_context(|| format!("starting {}", agent.backend.label()))?;
     let mut errors = BufReader::new(child.stderr.take().context("missing stderr")?).lines();
     // Never let a verbose provider block on a full stderr pipe. Keep just the
     // tail for startup failures, out of the user's terminal and chat.
@@ -178,20 +223,21 @@ async fn run(
     let mut peer = rpc::Peer::new(&mut child, tx.clone(), rx)?;
     let session = async {
         let cwd = workspace.to_str().context("workspace must be UTF-8")?;
-        match agent.backend {
-            Backend::Codex => {
-                codex::run(&mut peer, agent, launch.permissions, native.id, cwd).await
-            }
-            Backend::Agy => {
-                agy::run(
+        match protocol {
+            Protocol::Codex => {
+                codex::run(
                     &mut peer,
                     agent,
-                    native.id,
+                    launch.permissions,
+                    launch.native.id.clone(),
                     cwd,
-                    &command_path,
-                    &bridge.path,
                 )
                 .await
+            }
+            Protocol::Acp => {
+                let session = acp::connect(&mut peer, &launch, cwd, &bridge.path).await?;
+                drop(startup);
+                acp::run(&mut peer, session).await
             }
         }
     };

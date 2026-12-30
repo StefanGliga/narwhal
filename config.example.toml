@@ -35,3 +35,25 @@ backend = "agy"
 model = "gemini-4-neon"
 effort = "high"
 # instructions = "Focus on testing the proposed solution."
+
+# Uncomment to make these available as templates. They can also be added
+# from setup without a template. Omit spawnable to allow delegation.
+# [[agents]]
+# name = "@opus"
+# backend = "claude"
+# model = "opus"
+# spawnable = false
+
+# [[agents]]
+# name = "@coder"
+# backend = "opencode"
+# model = "default"  # or a provider/model ID
+# spawnable = false
+
+# Register any stdio ACP client under a unique backend ID.
+# [acp.example]
+# command = "example-client"
+# args = ["acp"]
+# models = ["example-model"]
+# steering = false
+# yolo_args = []

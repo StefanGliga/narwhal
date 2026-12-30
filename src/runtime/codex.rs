@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     chat::{MessageId, Outcome},
-    config::{Agent, Backend, Permissions},
+    config::{Agent, Permissions},
 };
 
 pub(super) fn command(executable: &Path, socket: &Path) -> Result<Command> {
@@ -56,6 +56,7 @@ pub(super) async fn run(
         agent.model
     );
     peer.emit(Event::Online {
+        steering: true,
         native_id: thread.clone(),
         models,
     });
@@ -277,7 +278,8 @@ impl Turns {
         permissions: Permissions,
         delivery: Delivery,
     ) -> Result<()> {
-        let mut params = json!({"threadId": thread, "input": delivery.content(Backend::Codex)});
+        let mut params =
+            json!({"threadId": thread, "input": delivery.content(super::Protocol::Codex)});
         if let Some(id) = &self.active {
             params["expectedTurnId"] = json!(id);
             match peer.call("turn/steer", params.clone()).await {

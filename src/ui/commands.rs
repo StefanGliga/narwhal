@@ -3,7 +3,7 @@ use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 use anyhow::{Context, Result, bail, ensure};
 use impartial_narwhal::{
     chat::{Channel, Handle, MessageId},
-    config::{Agent, Backend},
+    config::Agent,
     store::Image,
 };
 
@@ -44,12 +44,12 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/clear-images", "Remove pending attachments"),
     ("/review", "Review a permission or input request"),
     ("/stop [@name]", "Interrupt one agent or all agents"),
-    ("/models @name", "List models from the native client"),
     (
         "/model @name MODEL [EFFORT]",
         "Change the model and resume context",
     ),
-    ("/add @name codex|agy MODEL [EFFORT]", "Add a new agent"),
+    ("/models @name", "List models from the native client"),
+    ("/add @name BACKEND MODEL [EFFORT]", "Add a new agent"),
     ("/detach @name", "Disconnect an idle agent or worker"),
     ("/attach @name", "Restore a detached agent"),
     ("/status", "Show agent status, queued work and retry IDs"),
@@ -82,11 +82,7 @@ pub fn parse(input: &str) -> Result<Action> {
         ),
         ("/add", [name, backend, model, effort @ ..]) if effort.len() <= 1 => Action::Add(Agent {
             name: name.parse()?,
-            backend: match *backend {
-                "codex" => Backend::Codex,
-                "agy" => Backend::Agy,
-                _ => bail!("backend must be codex or agy"),
-            },
+            backend: (*backend).to_owned().try_into()?,
             model: (*model).into(),
             effort: effort.first().map(|s| s.to_string()),
             instructions: String::new(),

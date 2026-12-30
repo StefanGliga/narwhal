@@ -42,7 +42,7 @@ actual MCP relay and checks the user-visible results.
   The questions scenario checks a blocking batch alongside another agent's
   native approval, an async answer after resume, steering a busy agent, and
   cancellation by both MCP notification and connection loss.
-  The worker scenario checks template restrictions, alias permissions, group
+  The worker scenario launches a configured ACP adapter and checks template restrictions, alias permissions, group
   participation, steering and follow-up after resume. It verifies a failed
   launch and a failed turn, private diagnostics and archived activity. It
   rejects a busy worker's dismissal by its parent and an idle worker's
@@ -53,12 +53,26 @@ actual MCP relay and checks the user-visible results.
   inspects that file after restart and after using the explicit retry command
   shown by the UI.
 
+## Installed clients with local model replies
+
+```sh
+python3 tests/terminal/clients.py target/release/narwhal
+```
+
+This opt-in check needs tmux, Python 3, `claude-agent-acp` and `opencode`.
+It launches real clients in a temporary home with dummy keys and a loopback
+HTTP server. The server scripts Claude and OpenCode tool calls. The test
+checks both DM senders and stored native session IDs across restart.
+It does not test account access or model quality. Native clients may still
+perform background network requests. The tested versions are
+`@agentclientprotocol/claude-agent-acp` 0.120.1 and OpenCode 2.6.7.
+
 ## Live checks
 
 **These use the installed clients, credentials and model quota.** They create
 temporary Git checkouts. Native clients can still load your user instructions,
-extensions and permissions and may keep their own session records. Both native
-clients should be installed and signed in. Use a development environment where
+extensions and permissions and may keep their own session records. Codex and Antigravity
+should be installed and signed in. Use a development environment where
 it is appropriate for the clients to edit temporary files and run commands.
 
 ```sh

@@ -1,33 +1,33 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use tokio::process::Command;
 
 use super::{
     Event, Input, Usage,
     rpc::{self, Peer, Step, string},
 };
 use crate::chat::{MessageId, Outcome};
-use crate::config::{Agent, Backend, Permissions};
+use crate::config::{Backend, Permissions};
 
-pub(super) fn command(permissions: Permissions) -> Command {
-    let mut cmd = Command::new("agy");
-    cmd.arg("acp");
-    if permissions == Permissions::Unrestricted {
-        cmd.arg("--dangerously-skip-permissions");
-    }
-    cmd
+pub(super) struct Session {
+    id: String,
+    inject: bool,
 }
 
-pub(super) async fn run(
+pub(super) async fn connect(
     peer: &mut Peer,
-    agent: &Agent,
-    native: Option<String>,
+    launch: &super::Launch,
     cwd: &str,
-    executable: &Path,
     socket: &Path,
-) -> Result<()> {
+) -> Result<Session> {
+    let agent = &launch.agent;
+    let native = launch.native.id.clone();
+    let permissions = launch.permissions;
+    let executable = &launch.executable;
     let hello = peer
         .call(
             "initialize",
@@ -48,9 +48,18 @@ pub(super) async fn run(
             "args": ["mcp-bridge", socket], "env": []
         }],
     });
+    if agent.backend == Backend::Claude {
+        // Scope pre-approval to the private MCP server Narwhal supplies.
+        params["_meta"] = json!({"claudeCode":{"options":{"allowedTools":["mcp__narwhal__*"]}}});
+    }
     let method = if let Some(id) = &native {
         params["sessionId"] = json!(id);
-        "session/resume"
+        let caps = &hello["agentCapabilities"];
+        if caps["sessionCapabilities"]["resume"].is_null() && caps["loadSession"] == true {
+            "session/load"
+        } else {
+            "session/resume"
+        }
     } else {
         "session/new"
     };
@@ -60,52 +69,146 @@ pub(super) async fn run(
         None => string(&response, "/sessionId")?,
     };
     let mut config = response["configOptions"].clone();
+    let bypass = agent.backend == Backend::Claude && permissions == Permissions::Unrestricted;
+    // Some ACP agents expose no model selector. "default" leaves their choice intact.
+    let use_default =
+        agent.model == "default" && !values(&config, "model").iter().any(|m| m == "default");
+    if !use_default && option(&config, "model").is_none() {
+        ensure!(
+            response["models"].is_object(),
+            "client has no model selector, use default"
+        );
+        if response["models"]["currentModelId"] != agent.model {
+            peer.call(
+                "session/set_model",
+                json!({"sessionId":session,"modelId":agent.model}),
+            )
+            .await?;
+        }
+    }
+    let select_model = !use_default && option(&config, "model").is_some();
     for (key, requested) in [
-        ("model", Some(&agent.model)),
-        ("thought_level", agent.effort.as_ref()),
+        ("model", select_model.then_some(agent.model.as_str())),
+        ("effort", agent.effort.as_deref()),
+        ("mode", bypass.then_some("bypassPermissions")),
     ] {
         let Some(value) = requested else { continue };
-        if option(&config, key)?["currentValue"] != *value {
+        // The selected model can change which effort control is offered.
+        let key = if key == "effort" {
+            effort_key(&config)
+        } else {
+            key
+        };
+        let current = option(&config, key)
+            .with_context(|| format!("{} has no {key} option", agent.backend.label()))?;
+        if current["currentValue"] != value {
             let result = peer
                 .call(
                     "session/set_config_option",
-                    json!({
-                        "sessionId": session, "configId": key, "value": value
-                    }),
+                    json!({"sessionId":session, "configId":key,"value":value}),
                 )
                 .await?;
             config = result["configOptions"].clone();
             ensure!(
-                option(&config, key)?["currentValue"] == *value,
-                "Antigravity did not select {key}={value}"
+                option(&config, key).is_some_and(|o| o["currentValue"] == value),
+                "{} did not select {key}={value}",
+                agent.backend.label()
             );
         }
     }
-    let models = values(&config, "model")?;
+    let mut models = values(&config, "model");
+    if models.is_empty() {
+        models = response["models"]["availableModels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["modelId"].as_str().map(str::to_owned))
+            .collect();
+    }
+    let inject = hello["_meta"]["steering"]["supported"] == true;
+    let steering = inject
+        || agent.backend == Backend::Agy
+        || hello["agentCapabilities"]["_meta"]["claudeCode"]["promptQueueing"] == true
+        || launch.custom.as_ref().is_some_and(|c| c.steering);
     peer.emit(Event::Online {
+        steering,
         native_id: session.clone(),
         models,
     });
-    if let Ok(levels) = values(&config, "thought_level") {
+    if let Some(current) = option(&config, "model").and_then(|o| o["currentValue"].as_str()) {
+        peer.emit(Event::Log("Model", current.to_owned()));
+    }
+    let levels = values(&config, effort_key(&config));
+    if !levels.is_empty() {
         peer.emit(Event::Log("Reasoning levels", levels.join(" ")));
     }
 
+    Ok(Session {
+        id: session,
+        inject,
+    })
+}
+
+pub(super) async fn run(
+    peer: &mut Peer,
+    Session {
+        id: session,
+        inject,
+    }: Session,
+) -> Result<()> {
     let mut turn = Turn::default();
+    let mut waiting = VecDeque::new();
     loop {
-        match peer.next().await? {
+        let step = if turn.pending.is_empty()
+            && let Some(delivery) = waiting.pop_front()
+        {
+            Step::Input(Input::Deliver(delivery))
+        } else {
+            peer.next().await?
+        };
+        match step {
             Step::Input(Input::Deliver(delivery)) => {
                 let params =
-                    json!({"sessionId": session, "prompt": delivery.content(Backend::Agy)});
-                let id = peer.send("session/prompt", params).await?;
-                turn.pending.insert(id);
+                    json!({"sessionId": session, "prompt": delivery.content(super::Protocol::Acp)});
+                if inject && !turn.pending.is_empty() {
+                    // OpenCode rejects overlapping prompts. If it has already
+                    // finished, wait for the original acknowledgement before
+                    // starting the next prompt, keeping later inputs in order.
+                    if !waiting.is_empty() {
+                        waiting.push_back(delivery);
+                        continue;
+                    }
+                    let reply = peer.call("_session/steering", params).await?;
+                    match reply["outcome"].as_str() {
+                        Some("injected") => {}
+                        Some("promptRequired") => {
+                            waiting.push_back(delivery);
+                            continue;
+                        }
+                        _ => anyhow::bail!("unexpected ACP steering outcome"),
+                    }
+                } else {
+                    let id = peer.send("session/prompt", params).await?;
+                    turn.pending.insert(id);
+                }
                 turn.messages.push(delivery.id);
                 turn.answer = LastMessage::default();
             }
             Step::Input(Input::Interrupt) => {
+                if !waiting.is_empty() {
+                    peer.emit(Event::Finished(
+                        waiting.drain(..).map(|d| d.id).collect(),
+                        Outcome::Cancelled,
+                    ));
+                }
                 peer.notify("session/cancel", json!({"sessionId": session}))
                     .await?;
             }
             Step::Notice(method, p) if method == "session/update" && p["sessionId"] == session => {
+                // session/load replays the transcript before its response.
+                if turn.pending.is_empty() {
+                    continue;
+                }
                 update(peer, &p["update"], &mut turn.answer);
             }
             Step::Notice(_, _) => {}
@@ -144,7 +247,7 @@ impl Turn {
             Ok(reply) if reply["stopReason"] == "end_turn" => false,
             Ok(reply) if reply["stopReason"] == "cancelled" => true,
             Ok(reply) => {
-                self.failure = Some(format!("Antigravity stopped: {}", reply["stopReason"]));
+                self.failure = Some(format!("ACP client stopped: {}", reply["stopReason"]));
                 false
             }
             Err(error) => {
@@ -172,22 +275,34 @@ struct LastMessage {
     text: String,
 }
 
-fn option<'a>(config: &'a Value, key: &str) -> Result<&'a Value> {
-    config
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|item| item["id"] == key)
-        .with_context(|| format!("Antigravity has no {key} option"))
+fn effort_key(config: &Value) -> &'static str {
+    if option(config, "thought_level").is_some() {
+        "thought_level"
+    } else {
+        "effort"
+    }
 }
 
-fn values(config: &Value, key: &str) -> Result<Vec<String>> {
-    option(config, key)?["options"]
-        .as_array()
-        .context("missing ACP options")?
-        .iter()
-        .map(|v| string(v, "/value"))
-        .collect()
+fn option<'a>(config: &'a Value, key: &str) -> Option<&'a Value> {
+    config.as_array()?.iter().find(|item| item["id"] == key)
+}
+
+fn values(config: &Value, key: &str) -> Vec<String> {
+    let mut result = vec![];
+    if let Some(entry) = option(config, key) {
+        for item in entry["options"].as_array().into_iter().flatten() {
+            let entries = item["options"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(item));
+            result.extend(
+                entries
+                    .iter()
+                    .filter_map(|v| v["value"].as_str().map(str::to_owned)),
+            );
+        }
+    }
+    result
 }
 
 fn update(peer: &Peer, u: &Value, answer: &mut LastMessage) {
